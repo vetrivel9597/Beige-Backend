@@ -1,0 +1,62 @@
+{
+  "exportedAt": "2026-11-30T12:25:26.002Z",
+  "profile": {
+    "_id": "6b080e24742ddd35f2effe4d",
+    "username": "arun",
+    "lastname": "kumar",
+    "mobile": "9123456780",
+    "dailCode": "+91",
+    "dob": "1995-08-22",
+    "gender": "Male",
+    "email": "arun.kumar@example.com",
+    "default_address": "24, Lake View Road, T Nagar, Chennai, Tamil Nadu, 600017",
+    "other_address": [
+      {
+        "firstname": "arun",
+        "lastname": "kumar",
+        "address": "18, Park Street, Velachery, Chennai, Tamil Nadu, 600042",
+        "mobilenumber": "9123456780",
+        "addressType": "Home",
+        "date": "2026-11-26T10:30:00.000Z"
+      },
+      {
+        "firstname": "arun",
+        "lastname": "kumar",
+        "address": "No. 7, IT Park Road, Sholinganallur, Chennai, Tamil Nadu, 600119",
+        "mobilenumber": "9123456780",
+        "addressType": "Office",
+        "date": "2026-11-26T10:35:00.000Z"
+      }
+    ],
+    "lastloginIpAddress": "127.0.0.1",
+    "isBlocked": false
+  },
+  "addresses": [
+    {
+      "_id": "default",
+      "addressType": "Default",
+      "name": "arun kumar",
+      "address": "24, Lake View Road, T Nagar, Chennai, Tamil Nadu, 600017",
+      "mobile": "9123456780",
+      "isDefault": true
+    },
+    {
+      "addressType": "Home",
+      "name": "arun kumar",
+      "address": "18, Park Street, Velachery, Chennai, Tamil Nadu, 600042",
+      "mobile": "9123456780",
+      "isDefault": false
+    },
+    {
+      "addressType": "Office",
+      "name": "arun kumar",
+      "address": "No. 7, IT Park Road, Sholinganallur, Chennai, Tamil Nadu, 600119",
+      "mobile": "9123456780",
+      "isDefault": false
+    }
+  ],
+  "orders": [],
+  "wishlist": [],
+  "aiAnalysis": [],
+  "reviews": []
+}
