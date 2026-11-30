@@ -1,0 +1,656 @@
+{
+  "exportedAt": "2026-11-30T12:31:03.824Z",
+  "profile": {
+    "_id": "6b07f5b4aa7ee152c4918f60",
+    "username": "vetri",
+    "lastname": "vel",
+    "mobile": "9876543210",
+    "dailCode": "+91",
+    "dob": "1998-05-14",
+    "gender": "Male",
+    "email": "vetrivel.k@clariscosolutions.com",
+    "default_address": "12, Gandhi Street, Anna Nagar, Chennai, Tamil Nadu, 600040",
+    "other_address": [
+      {
+        "firstname": "vetri",
+        "lastname": "vel",
+        "address": "45, Industrial Estate, Guindy, Chennai, Tamil Nadu, 600032",
+        "mobilenumber": "9876543210",
+        "addressType": "Office",
+        "date": "2026-11-26T09:02:44.801Z"
+      }
+    ],
+    "lastloginIpAddress": "127.0.0.1",
+    "tags": [
+      "VIP",
+      "WHOLESALE"
+    ],
+    "isBlocked": false,
+    "blockedAt": null,
+    "blockedBy": null
+  },
+  "addresses": [
+    {
+      "_id": "default",
+      "addressType": "Default",
+      "name": "vetri vel",
+      "address": "12, Gandhi Street, Anna Nagar, Chennai, Tamil Nadu, 600040",
+      "mobile": "9876543210",
+      "isDefault": true
+    },
+    {
+      "addressType": "Office",
+      "name": "vetri vel",
+      "address": "45, Industrial Estate, Guindy, Chennai, Tamil Nadu, 600032",
+      "mobile": "9876543210",
+      "isDefault": false
+    }
+  ],
+  "orders": [
+    {
+      "_id": "6b08324e0b307ccb4a915339",
+      "userid": "6b07f5b4aa7ee152c4918f60",
+      "orderId": "order_U4onbanbPtB3KT",
+      "invoiceId": "INV-1795699255010",
+      "product": [
+        {
+          "productid": "6b06b7896e5683ea545f1bc1",
+          "variantId": null,
+          "category": "Moisturizer",
+          "productname": "Aloe Vera Moisturizing Gel",
+          "productimages": [
+            ""
+          ],
+          "sku": "",
+          "productdetails": [
+            {
+              "price": 249,
+              "gstPrice": 0,
+              "size": "",
+              "shade": "",
+              "quantity": 1,
+              "discount_price": 0,
+              "gstPercentage": 0,
+              "gstAmount": 0,
+              "total": 0,
+              "_id": "6b08324e0b307ccb4a91533b"
+            }
+          ],
+          "_id": "6b08324e0b307ccb4a91533a"
+        }
+      ],
+      "delivery_Address": {
+        "name": "vetri vel",
+        "mobile": "9876543210",
+        "email": "vetrivel.k@clariscosolutions.com",
+        "address": "12, Gandhi Street, Anna Nagar, Chennai, Tamil Nadu, 600040",
+        "addressLine2": "",
+        "city": "",
+        "state": "",
+        "country": "",
+        "pincode": ""
+      },
+      "orderStatus": "CONFIRMED",
+      "productStatus": "Confirmed",
+      "deliveryStatus": "Processing",
+      "paymentStatus": "PAID",
+      "paymentMethod": "netbanking",
+      "subtotal": 249,
+      "shippingCharge": 0,
+      "gstPercentage": 0,
+      "taxAmount": 0,
+      "totalDiscount": 0,
+      "amount": 249,
+      "couponDiscount": 0,
+      "couponDiscountAmount": 0,
+      "promoCode": "",
+      "paymentDetailId": "6b0832370b307ccb4a915333",
+      "courierName": "",
+      "trackingNumber": "",
+      "trackingUrl": "",
+      "cancelReason": "",
+      "refundAmount": 0,
+      "barcode": "BC-order_U4onbanbPtB3KT",
+      "invoice": "",
+      "packingSlip": "",
+      "statusHistory": [
+        {
+          "status": "CONFIRMED",
+          "comment": "Payment verified and order placed successfully",
+          "changedBy": "6b07f5b4aa7ee152c4918f60",
+          "changedAt": "2026-11-26T13:21:18.312Z",
+          "_id": "6b08324e0b307ccb4a91533c"
+        }
+      ],
+      "source": "WEBSITE",
+      "orderdate": "2026-11-26T13:21:18.312Z",
+      "deliveryDate": null,
+      "shipment": {
+        "courierName": "",
+        "trackingNumber": "",
+        "trackingUrl": "",
+        "shipmentId": "",
+        "shippedAt": null,
+        "deliveredAt": null
+      },
+      "internalNotes": [],
+      "createdAt": "2026-11-26T13:21:18.317Z",
+      "updatedAt": "2026-11-26T13:21:18.317Z",
+      "__v": 0
+    },
+    {
+      "_id": "6b091972f9c30ad80e1a905d",
+      "userid": "6b07f5b4aa7ee152c4918f60",
+      "orderId": "order_U55bPWkc1Qrk9f",
+      "invoiceId": "INV-1795758429812",
+      "product": [
+        {
+          "productid": "6b06b7896e5683ea545f1bc1",
+          "variantId": null,
+          "category": "Moisturizer",
+          "productname": "Aloe Vera Moisturizing Gel",
+          "productimages": [
+            ""
+          ],
+          "sku": "",
+          "productdetails": [
+            {
+              "price": 249,
+              "gstPrice": 0,
+              "size": "",
+              "shade": "",
+              "quantity": 1,
+              "discount_price": 0,
+              "gstPercentage": 0,
+              "gstAmount": 0,
+              "total": 0,
+              "_id": "6b091972f9c30ad80e1a905f"
+            }
+          ],
+          "_id": "6b091972f9c30ad80e1a905e"
+        }
+      ],
+      "delivery_Address": {
+        "name": "vetri vel",
+        "mobile": "9876543210",
+        "email": "vetrivel.k@clariscosolutions.com",
+        "address": "12, Gandhi Street, Anna Nagar, Chennai, Tamil Nadu, 600040",
+        "addressLine2": "",
+        "city": "",
+        "state": "",
+        "country": "",
+        "pincode": ""
+      },
+      "orderStatus": "CONFIRMED",
+      "productStatus": "Confirmed",
+      "deliveryStatus": "Processing",
+      "paymentStatus": "PAID",
+      "paymentMethod": "netbanking",
+      "subtotal": 249,
+      "shippingCharge": 0,
+      "gstPercentage": 0,
+      "taxAmount": 0,
+      "totalDiscount": 0,
+      "amount": 249,
+      "couponDiscount": 0,
+      "couponDiscountAmount": 0,
+      "promoCode": "",
+      "paymentDetailId": "6b09195ef9c30ad80e1a9057",
+      "courierName": "",
+      "trackingNumber": "",
+      "trackingUrl": "",
+      "cancelReason": "",
+      "refundAmount": 0,
+      "barcode": "BC-order_U55bPWkc1Qrk9f",
+      "invoice": "",
+      "packingSlip": "",
+      "statusHistory": [
+        {
+          "status": "CONFIRMED",
+          "comment": "Payment verified and order placed successfully",
+          "changedBy": "6b07f5b4aa7ee152c4918f60",
+          "changedAt": "2026-11-27T05:47:30.891Z",
+          "_id": "6b091972f9c30ad80e1a9060"
+        }
+      ],
+      "source": "WEBSITE",
+      "orderdate": "2026-11-27T05:47:30.891Z",
+      "deliveryDate": null,
+      "shipment": {
+        "courierName": "",
+        "trackingNumber": "",
+        "trackingUrl": "",
+        "shipmentId": "",
+        "shippedAt": null,
+        "deliveredAt": null
+      },
+      "internalNotes": [],
+      "createdAt": "2026-11-27T05:47:30.896Z",
+      "updatedAt": "2026-11-27T05:47:30.896Z",
+      "__v": 0
+    },
+    {
+      "_id": "6b091992f9c30ad80e1a9093",
+      "userid": "6b07f5b4aa7ee152c4918f60",
+      "orderId": "order_U55bxy3Orojb41",
+      "invoiceId": "INV-1795758461358",
+      "product": [
+        {
+          "productid": "6b06b7896e5683ea545f1bc6",
+          "variantId": null,
+          "category": "Primer",
+          "productname": "Natural Glow Face Primer",
+          "productimages": [
+            ""
+          ],
+          "sku": "",
+          "productdetails": [
+            {
+              "price": 449,
+              "gstPrice": 0,
+              "size": "",
+              "shade": "",
+              "quantity": 1,
+              "discount_price": 0,
+              "gstPercentage": 0,
+              "gstAmount": 0,
+              "total": 0,
+              "_id": "6b091992f9c30ad80e1a9095"
+            }
+          ],
+          "_id": "6b091992f9c30ad80e1a9094"
+        }
+      ],
+      "delivery_Address": {
+        "name": "vetri vel",
+        "mobile": "9876543210",
+        "email": "vetrivel.k@clariscosolutions.com",
+        "address": "12, Gandhi Street, Anna Nagar, Chennai, Tamil Nadu, 600040",
+        "addressLine2": "",
+        "city": "",
+        "state": "",
+        "country": "",
+        "pincode": ""
+      },
+      "orderStatus": "PACKED",
+      "productStatus": "PACKED",
+      "deliveryStatus": "PACKED",
+      "paymentStatus": "PAID",
+      "paymentMethod": "netbanking",
+      "subtotal": 449,
+      "shippingCharge": 0,
+      "gstPercentage": 0,
+      "taxAmount": 0,
+      "totalDiscount": 0,
+      "amount": 449,
+      "couponDiscount": 0,
+      "couponDiscountAmount": 0,
+      "promoCode": "",
+      "paymentDetailId": "6b09197df9c30ad80e1a908d",
+      "courierName": "",
+      "trackingNumber": "",
+      "trackingUrl": "",
+      "cancelReason": "",
+      "refundAmount": 0,
+      "barcode": "BC-order_U55bxy3Orojb41",
+      "invoice": "",
+      "packingSlip": "",
+      "statusHistory": [
+        {
+          "status": "CONFIRMED",
+          "comment": "Payment verified and order placed successfully",
+          "changedBy": "6b07f5b4aa7ee152c4918f60",
+          "changedAt": "2026-11-27T05:48:02.840Z",
+          "_id": "6b091992f9c30ad80e1a9096"
+        },
+        {
+          "status": "PACKED",
+          "comment": "Order packed by admin",
+          "changedBy": "6b055c24e606f28c7cab6a53",
+          "changedAt": "2026-11-27T12:52:14.142Z",
+          "_id": "6b097cfe3c28d02159ae740e"
+        }
+      ],
+      "source": "WEBSITE",
+      "orderdate": "2026-11-27T05:48:02.840Z",
+      "deliveryDate": null,
+      "shipment": {
+        "courierName": "",
+        "trackingNumber": "",
+        "trackingUrl": "",
+        "shipmentId": "",
+        "shippedAt": null,
+        "deliveredAt": null
+      },
+      "internalNotes": [],
+      "createdAt": "2026-11-27T05:48:02.843Z",
+      "updatedAt": "2026-11-27T12:52:14.147Z",
+      "__v": 1
+    },
+    {
+      "_id": "6b0919dff9c30ad80e1a90de",
+      "userid": "6b07f5b4aa7ee152c4918f60",
+      "orderId": "order_U55dMLrnSmjtIW",
+      "invoiceId": "INV-1795758540491",
+      "product": [
+        {
+          "productid": "6b06b7896e5683ea545f1bc6",
+          "variantId": null,
+          "category": "Primer",
+          "productname": "Natural Glow Face Primer",
+          "productimages": [
+            ""
+          ],
+          "sku": "",
+          "productdetails": [
+            {
+              "price": 449,
+              "gstPrice": 0,
+              "size": "",
+              "shade": "",
+              "quantity": 1,
+              "discount_price": 0,
+              "gstPercentage": 0,
+              "gstAmount": 0,
+              "total": 0,
+              "_id": "6b0919dff9c30ad80e1a90e0"
+            }
+          ],
+          "_id": "6b0919dff9c30ad80e1a90df"
+        },
+        {
+          "productid": "6b06b7896e5683ea545f1bc1",
+          "variantId": null,
+          "category": "Moisturizer",
+          "productname": "Aloe Vera Moisturizing Gel",
+          "productimages": [
+            ""
+          ],
+          "sku": "",
+          "productdetails": [
+            {
+              "price": 249,
+              "gstPrice": 0,
+              "size": "",
+              "shade": "",
+              "quantity": 1,
+              "discount_price": 0,
+              "gstPercentage": 0,
+              "gstAmount": 0,
+              "total": 0,
+              "_id": "6b0919dff9c30ad80e1a90e2"
+            }
+          ],
+          "_id": "6b0919dff9c30ad80e1a90e1"
+        },
+        {
+          "productid": "6b06b7896e5683ea545f1bc3",
+          "variantId": null,
+          "category": "Face Wash",
+          "productname": "Gentle Foaming Cleanser",
+          "productimages": [
+            ""
+          ],
+          "sku": "",
+          "productdetails": [
+            {
+              "price": 199,
+              "gstPrice": 0,
+              "size": "",
+              "shade": "",
+              "quantity": 1,
+              "discount_price": 0,
+              "gstPercentage": 0,
+              "gstAmount": 0,
+              "total": 0,
+              "_id": "6b0919dff9c30ad80e1a90e4"
+            }
+          ],
+          "_id": "6b0919dff9c30ad80e1a90e3"
+        }
+      ],
+      "delivery_Address": {
+        "name": "vetri vel",
+        "mobile": "9876543210",
+        "email": "vetrivel.k@clariscosolutions.com",
+        "address": "12, Gandhi Street, Anna Nagar, Chennai, Tamil Nadu, 600040",
+        "addressLine2": "",
+        "city": "",
+        "state": "",
+        "country": "",
+        "pincode": ""
+      },
+      "orderStatus": "DELIVERED",
+      "productStatus": "DELIVERED",
+      "deliveryStatus": "DELIVERED",
+      "paymentStatus": "PAID",
+      "paymentMethod": "netbanking",
+      "subtotal": 897,
+      "shippingCharge": 0,
+      "gstPercentage": 0,
+      "taxAmount": 0,
+      "totalDiscount": 0,
+      "amount": 897,
+      "couponDiscount": 0,
+      "couponDiscountAmount": 0,
+      "promoCode": "",
+      "paymentDetailId": "6b0919ccf9c30ad80e1a90d8",
+      "courierName": "BlueDart ",
+      "trackingNumber": "1234567890",
+      "trackingUrl": "http://TestingUrl",
+      "cancelReason": "",
+      "refundAmount": 0,
+      "barcode": "BC-order_U55dMLrnSmjtIW",
+      "invoice": "",
+      "packingSlip": "",
+      "statusHistory": [
+        {
+          "status": "CONFIRMED",
+          "comment": "Payment verified and order placed successfully",
+          "changedBy": "6b07f5b4aa7ee152c4918f60",
+          "changedAt": "2026-11-27T05:49:19.759Z",
+          "_id": "6b0919dff9c30ad80e1a90e5"
+        },
+        {
+          "status": "PACKED",
+          "comment": "Order packed by admin",
+          "changedBy": "6b055c24e606f28c7cab6a53",
+          "changedAt": "2026-11-27T06:43:22.919Z",
+          "_id": "6b09268af9c30ad80e1a91fe"
+        },
+        {
+          "status": "SHIPPED",
+          "comment": "Shipment created through BlueDart ",
+          "changedBy": "6b055c24e606f28c7cab6a53",
+          "changedAt": "2026-11-27T06:44:08.026Z",
+          "_id": "6b0926b8f9c30ad80e1a9227"
+        },
+        {
+          "status": "DELIVERED",
+          "comment": "Order delivered successfully",
+          "changedBy": "6b055c24e606f28c7cab6a53",
+          "changedAt": "2026-11-27T06:44:11.847Z",
+          "_id": "6b0926bbf9c30ad80e1a9253"
+        }
+      ],
+      "source": "WEBSITE",
+      "orderdate": "2026-11-27T05:49:19.759Z",
+      "deliveryDate": "2026-11-27T06:44:11.847Z",
+      "shipment": {
+        "courierName": "BlueDart ",
+        "trackingNumber": "1234567890",
+        "trackingUrl": "http://TestingUrl",
+        "shipmentId": "",
+        "shippedAt": "2026-11-27T06:44:08.026Z",
+        "deliveredAt": "2026-11-27T06:44:11.847Z"
+      },
+      "internalNotes": [],
+      "createdAt": "2026-11-27T05:49:19.762Z",
+      "updatedAt": "2026-11-27T06:44:11.848Z",
+      "__v": 3,
+      "shippedAt": "2026-11-27T06:44:08.026Z",
+      "deliveredAt": "2026-11-27T06:44:11.847Z"
+    },
+    {
+      "_id": "6b0d4d0a0bee840d5c61a3f8",
+      "userid": "6b07f5b4aa7ee152c4918f60",
+      "orderId": "order_U6Ln5gHFJ3FY05",
+      "invoiceId": "INV-1796033779113",
+      "product": [
+        {
+          "productid": "6b06b7896e5683ea545f1bc6",
+          "variantId": null,
+          "category": "Primer",
+          "productname": "Natural Glow Face Primer",
+          "productimages": [
+            ""
+          ],
+          "sku": "",
+          "productdetails": [
+            {
+              "price": 449,
+              "gstPrice": 0,
+              "size": "",
+              "shade": "",
+              "quantity": 1,
+              "discount_price": 0,
+              "gstPercentage": 0,
+              "gstAmount": 0,
+              "total": 0,
+              "_id": "6b0d4d0a0bee840d5c61a3fa"
+            }
+          ],
+          "_id": "6b0d4d0a0bee840d5c61a3f9"
+        },
+        {
+          "productid": "6b06b7896e5683ea545f1bc1",
+          "variantId": null,
+          "category": "Moisturizer",
+          "productname": "Aloe Vera Moisturizing Gel",
+          "productimages": [
+            ""
+          ],
+          "sku": "",
+          "productdetails": [
+            {
+              "price": 249,
+              "gstPrice": 0,
+              "size": "",
+              "shade": "",
+              "quantity": 2,
+              "discount_price": 0,
+              "gstPercentage": 0,
+              "gstAmount": 0,
+              "total": 0,
+              "_id": "6b0d4d0a0bee840d5c61a3fc"
+            }
+          ],
+          "_id": "6b0d4d0a0bee840d5c61a3fb"
+        },
+        {
+          "productid": "6b06b7896e5683ea545f1bc3",
+          "variantId": null,
+          "category": "Face Wash",
+          "productname": "Gentle Foaming Cleanser",
+          "productimages": [
+            ""
+          ],
+          "sku": "",
+          "productdetails": [
+            {
+              "price": 199,
+              "gstPrice": 0,
+              "size": "",
+              "shade": "",
+              "quantity": 1,
+              "discount_price": 0,
+              "gstPercentage": 0,
+              "gstAmount": 0,
+              "total": 0,
+              "_id": "6b0d4d0a0bee840d5c61a3fe"
+            }
+          ],
+          "_id": "6b0d4d0a0bee840d5c61a3fd"
+        }
+      ],
+      "delivery_Address": {
+        "name": "vetri vel",
+        "mobile": "9876543210",
+        "email": "vetrivel.k@clariscosolutions.com",
+        "address": "12, Gandhi Street, Anna Nagar, Chennai, Tamil Nadu, 600040",
+        "addressLine2": "",
+        "city": "",
+        "state": "",
+        "country": "",
+        "pincode": ""
+      },
+      "orderStatus": "CONFIRMED",
+      "productStatus": "Confirmed",
+      "deliveryStatus": "Processing",
+      "paymentStatus": "PAID",
+      "paymentMethod": "netbanking",
+      "subtotal": 1146,
+      "shippingCharge": 0,
+      "gstPercentage": 0,
+      "taxAmount": 0,
+      "totalDiscount": 0,
+      "amount": 1146,
+      "couponDiscount": 0,
+      "couponDiscountAmount": 0,
+      "promoCode": "",
+      "paymentDetailId": "6b0d4cf30bee840d5c61a3f2",
+      "courierName": "",
+      "trackingNumber": "",
+      "trackingUrl": "",
+      "cancelReason": "",
+      "refundAmount": 0,
+      "barcode": "BC-order_U6Ln5gHFJ3FY05",
+      "invoice": "",
+      "packingSlip": "",
+      "statusHistory": [
+        {
+          "status": "CONFIRMED",
+          "comment": "Payment verified and order placed successfully",
+          "changedBy": "6b07f5b4aa7ee152c4918f60",
+          "changedAt": "2026-11-30T10:16:42.265Z",
+          "_id": "6b0d4d0a0bee840d5c61a3ff"
+        }
+      ],
+      "source": "WEBSITE",
+      "orderdate": "2026-11-30T10:16:42.265Z",
+      "deliveryDate": null,
+      "shipment": {
+        "courierName": "",
+        "trackingNumber": "",
+        "trackingUrl": "",
+        "shipmentId": "",
+        "shippedAt": null,
+        "deliveredAt": null
+      },
+      "internalNotes": [],
+      "createdAt": "2026-11-30T10:16:42.269Z",
+      "updatedAt": "2026-11-30T10:16:42.269Z",
+      "__v": 0
+    }
+  ],
+  "wishlist": [
+    {
+      "_id": "6b0d6130ea401b4f06eb7b80",
+      "userId": "6b07f5b4aa7ee152c4918f60",
+      "productId": "6b06b7896e5683ea545f1bc0",
+      "status": 1,
+      "createdAt": "2026-11-30T11:42:40.834Z",
+      "__v": 0
+    },
+    {
+      "_id": "6b0d6131ea401b4f06eb7b83",
+      "userId": "6b07f5b4aa7ee152c4918f60",
+      "productId": "6b06b7896e5683ea545f1bc1",
+      "status": 1,
+      "createdAt": "2026-11-30T11:42:41.927Z",
+      "__v": 0
+    }
+  ],
+  "aiAnalysis": [],
+  "reviews": []
+}

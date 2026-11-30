@@ -30,6 +30,9 @@ const stockAdjustmentController = require("../Controllers/AdminController/stockA
 const expiryController = require("../Controllers/AdminController/expiryController");
 const OrderController = require("../Controllers/AdminController/OrderController");
 const ReturnController = require("../Controllers/AdminController/ReturnController");
+const PaymentController = require("../Controllers/AdminController/PaymentDetail");
+const CustomerController = require("../Controllers/AdminController/CustomerController");
+
 
 
 
@@ -271,16 +274,42 @@ router.get("/orders/packing-slip/:id", AuthAdmin, OrderController.getPackingSlip
 
 
 
-router.get("/get-returns",AuthAdmin,ReturnController.getReturns);
-router.get("/get-return/:id",AuthAdmin,ReturnController.getReturnById);
-router.post("/approve/:id", AuthAdmin, ReturnController.approveReturn);
-router.post("/reject/:id",AuthAdmin,ReturnController.rejectReturn);
-router.post( "/schedule-pickup/:id",AuthAdmin,ReturnController.schedulePickup);
-router.post("/mark-received/:id",AuthAdmin,ReturnController.markReceived);
-router.post("/issue-refund/:id",AuthAdmin,ReturnController.issueRefund);
-router.post("/add-note/:id",AuthAdmin,ReturnController.addReturnNote);
+router.get("/get-returns", AuthAdmin, ReturnController.getReturns);
+router.get("/get-return/:id", AuthAdmin, ReturnController.getReturn);
+router.put("/approve-return/:id", AuthAdmin, ReturnController.approveReturn);
+router.put("/reject-return/:id", AuthAdmin, ReturnController.rejectReturn);
+router.post("/schedule-return-pickup/:id", AuthAdmin, ReturnController.scheduleReturnPickup);
+router.put("/receive-return/:id", AuthAdmin, ReturnController.receiveReturn);
+router.post("/issue-return-refund/:id", AuthAdmin, ReturnController.issueReturnRefund);
 
 
+
+
+
+
+router.get("/payments", AuthAdmin, PaymentController.getPayments);
+router.get("/payments/:id", AuthAdmin, PaymentController.getPaymentById);
+router.get("/refunds", AuthAdmin, PaymentController.getRefunds);
+router.get("/settlements", AuthAdmin, PaymentController.getSettlements);
+router.post("/settlements/sync", AuthAdmin, PaymentController.syncSettlements);
+router.get("/failed-payments", AuthAdmin, PaymentController.getFailedPayments);
+
+
+
+
+
+
+
+router.get("/customers/privacy/download/:token", CustomerController.downloadExport);
+router.get("/customers", AuthAdmin, CustomerController.getCustomers);
+router.get("/customers/:id", AuthAdmin, CustomerController.getCustomerById);
+router.post("/customers/:id/block", AuthAdmin, CustomerController.blockCustomer);
+router.post("/customers/:id/unblock", AuthAdmin, CustomerController.unblockCustomer);
+router.post("/customers/:id/reset-password", AuthAdmin, CustomerController.sendResetPasswordLink);
+router.post("/customers/:id/notes", AuthAdmin, CustomerController.addNote);
+router.put("/customers/:id/tags", AuthAdmin, CustomerController.updateTags);
+router.post("/customers/:id/privacy/export", AuthAdmin, CustomerController.requestDataExport);
+router.post("/customers/:id/privacy/delete", AuthAdmin, CustomerController.requestAccountDeletion);
 
 
 

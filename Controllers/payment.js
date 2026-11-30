@@ -20,6 +20,26 @@ const { createCanvas } = require('canvas');
 const JsBarcode = require('jsbarcode');
 const { default: mongoose } = require('mongoose');
 const Delivery = require("../models/Delivery")
+const Return = require("../models/ReturnModel");
+
+const RETURN_WINDOW_DAYS = 7;
+
+const ALLOWED_REASONS = [
+	"DAMAGED_PRODUCT",
+	"WRONG_PRODUCT",
+	"DEFECTIVE_PRODUCT",
+	"QUALITY_ISSUE",
+	"MISSING_ITEMS",
+	"CHANGE_OF_MIND",
+	"OTHER",
+];
+
+const generateReturnId = () =>
+	`RET-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+
+// same product + size + shade = same order line
+const lineKey = (productId, size, shade) =>
+	`${String(productId)}|${size || ""}|${shade || ""}`;
 
 
 
@@ -504,7 +524,7 @@ exports.verifyPayment = async (req, res) => {
 			orderData,
 		} = req.body.data || {};
 
-	
+
 		if (
 			!razorpay_order_id ||
 			!razorpay_payment_id ||
@@ -539,7 +559,7 @@ exports.verifyPayment = async (req, res) => {
 			});
 		}
 
-	
+
 
 		const existingPayment = await PaymentDetail.findOne({
 			orderId: razorpay_order_id,
@@ -552,7 +572,7 @@ exports.verifyPayment = async (req, res) => {
 			});
 		}
 
-	
+
 
 		const existingOrder = await Orders.findOne({
 			orderId: razorpay_order_id,
@@ -579,7 +599,7 @@ exports.verifyPayment = async (req, res) => {
 			});
 		}
 
-		
+
 
 		const User = mongoose.model("User");
 
@@ -636,7 +656,7 @@ exports.verifyPayment = async (req, res) => {
 			});
 		}
 
-	
+
 
 		const payment = await razorpay.payments.fetch(
 			razorpay_payment_id
@@ -682,7 +702,7 @@ exports.verifyPayment = async (req, res) => {
 			orderId: razorpay_order_id,
 
 			invoiceId,
-			
+
 			paymentDetailId: existingPayment._id,
 
 			product: orderData.product,
@@ -737,7 +757,7 @@ exports.verifyPayment = async (req, res) => {
 			],
 		});
 
-	
+
 
 		let delivery = await Delivery.findOne({
 			orderId: razorpay_order_id,
@@ -760,7 +780,7 @@ exports.verifyPayment = async (req, res) => {
 			});
 		}
 
-		
+
 
 		existingPayment.paymentId = razorpay_payment_id;
 
@@ -774,7 +794,7 @@ exports.verifyPayment = async (req, res) => {
 
 		await existingPayment.save();
 
-	
+
 
 		return res.status(200).json({
 			success: true,
@@ -1242,6 +1262,243 @@ exports.deleteDelivery = async (req, res) => {
 		return res.status(500).json({
 			success: false,
 			message: error.message
+		});
+	}
+};
+
+
+exports.returnOrders = async (req, res) => {
+	try {
+		const body = req.body?.data || req.body;
+		const { orderId, items, reason, description } = body;
+
+		if (!orderId || !Array.isArray(items) || items.length === 0 || !reason) {
+			return res.status(400).json({
+				status: false,
+				message: "orderId, items and reason are required",
+			});
+		}
+
+		const GetOrder = await Orders.findById(orderId);
+
+		if (!GetOrder) {
+			return res.status(404).json({
+				status: false,
+				message: "Order not found",
+			});
+		}
+
+		if (String(GetOrder.deliveryStatus).toLowerCase() !== "delivered") {
+			return res.status(400).json({
+				status: false,
+				message: "Only delivered orders can be returned",
+			});
+		}
+
+
+		return res.status(200).json({
+			status: true,
+			message: "Return request submitted successfully",
+		});
+	} catch (error) {
+		return res.status(500).json({
+			status: false,
+			message: error.message,
+		});
+	}
+};
+
+exports.returnOrders = async (req, res) => {
+	try {
+		const body = req.body?.data || req.body;
+		const { orderId, items, reason, description } = body;
+
+		if (!orderId || !Array.isArray(items) || items.length === 0 || !reason) {
+			return res.status(400).json({
+				status: false,
+				message: "orderId, items and reason are required",
+			});
+		}
+
+		if (!mongoose.Types.ObjectId.isValid(orderId)) {
+			return res.status(400).json({
+				status: false,
+				message: "Invalid order id",
+			});
+		}
+
+		if (!ALLOWED_REASONS.includes(reason)) {
+			return res.status(400).json({
+				status: false,
+				message: "Invalid return reason",
+			});
+		}
+
+		const order = await Orders.findById(orderId);
+
+		if (!order) {
+			return res.status(404).json({
+				status: false,
+				message: "Order not found",
+			});
+		}
+
+		const loggedInUserId = req.user?._id || req.user?.id;
+		if (loggedInUserId && String(order.userid) !== String(loggedInUserId)) {
+			return res.status(403).json({
+				status: false,
+				message: "You cannot return this order",
+			});
+		}
+
+		if (String(order.deliveryStatus).toLowerCase() !== "delivered") {
+			return res.status(400).json({
+				status: false,
+				message: "Only delivered orders can be returned",
+			});
+		}
+
+
+		const deliveredAt = order.deliveredAt || order.deliveryDate;
+
+		if (deliveredAt) {
+			const daysSinceDelivery =
+				(Date.now() - new Date(deliveredAt).getTime()) / (1000 * 60 * 60 * 24);
+
+			if (daysSinceDelivery > RETURN_WINDOW_DAYS) {
+				return res.status(400).json({
+					status: false,
+					message: `Return window of ${RETURN_WINDOW_DAYS} days has expired`,
+				});
+			}
+		}
+
+
+		const previousReturns = await Return.find({
+			orderId: order._id,
+			status: { $ne: "REJECTED" },
+		}).lean();
+
+		const alreadyReturned = {};
+
+		previousReturns.forEach((ret) => {
+			(ret.items || []).forEach((it) => {
+				const key = lineKey(it.productId, it.size, it.shade);
+				alreadyReturned[key] = (alreadyReturned[key] || 0) + it.quantity;
+			});
+		});
+
+
+		const returnItems = [];
+		const requestedInThisCall = {};
+
+		for (const item of items) {
+			const quantity = Number(item.quantity);
+
+			if (!Number.isInteger(quantity) || quantity < 1) {
+				return res.status(400).json({
+					status: false,
+					message: `Invalid quantity for ${item.productName || "product"}`,
+				});
+			}
+
+			let orderedProduct = null;
+			let orderedDetail = null;
+
+			for (const p of order.product || []) {
+				if (String(p.productid) !== String(item.productId)) continue;
+
+				const detail = (p.productdetails || []).find(
+					(d) =>
+						(d.size || "") === (item.size || "") &&
+						(d.shade || "") === (item.shade || "")
+				);
+
+				if (detail) {
+					orderedProduct = p;
+					orderedDetail = detail;
+					break;
+				}
+			}
+
+			if (!orderedProduct || !orderedDetail) {
+				return res.status(400).json({
+					status: false,
+					message: `${item.productName || "Product"} was not found in this order`,
+				});
+			}
+
+			const key = lineKey(item.productId, item.size, item.shade);
+
+			const used =
+				(alreadyReturned[key] || 0) + (requestedInThisCall[key] || 0);
+
+			const available = orderedDetail.quantity - used;
+
+			if (quantity > available) {
+				return res.status(400).json({
+					status: false,
+					message:
+						available > 0
+							? `Only ${available} of ${orderedProduct.productname} can still be returned`
+							: `${orderedProduct.productname} has already been requested for return`,
+				});
+			}
+
+			requestedInThisCall[key] = (requestedInThisCall[key] || 0) + quantity;
+
+			const unitPrice = Number(orderedDetail.price || 0);
+
+			returnItems.push({
+				productId: orderedProduct.productid,
+				productName: orderedProduct.productname,
+				variantId: orderedProduct.variantId || null,
+				size: orderedDetail.size || "",
+				shade: orderedDetail.shade || "",
+				quantity,
+				unitPrice,
+				returnAmount: unitPrice * quantity,
+			});
+		}
+
+		const createdReturn = await Return.create({
+			returnId: generateReturnId(),
+			orderId: order._id,
+			orderNumber: order.orderId,
+			userid: order.userid,
+			items: returnItems,
+			reason,
+			description: String(description || "").trim(),
+
+			eligibility: {
+				eligible: true,
+				reason: "Order delivered and within return window",
+				checkedAt: new Date(),
+			},
+
+			status: "REQUESTED",
+
+			timeline: [
+				{
+					status: "REQUESTED",
+					message: "Return requested by customer",
+					changedBy: null,
+					changedAt: new Date(),
+				},
+			],
+		});
+
+		return res.status(201).json({
+			status: true,
+			message: "Return request submitted successfully",
+			data: createdReturn,
+		});
+	} catch (error) {
+		console.error("returnOrders error:", error);
+
+		return res.status(500).json({
+			status: false,
+			message: error.message,
 		});
 	}
 };

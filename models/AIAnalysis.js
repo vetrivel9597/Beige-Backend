@@ -8,6 +8,7 @@ const AIAnalysisSchema = new mongoose.Schema({
   recommendedProducts: { type: [mongoose.Schema.Types.Mixed], default: [] },
   consentedAt: { type: Date, required: true },
   createdAt: { type: Date, default: Date.now, index: true },
+  customerOptedIn: {type: Boolean,default: false}
 });
 
 module.exports = mongoose.model('AIAnalysis', AIAnalysisSchema);

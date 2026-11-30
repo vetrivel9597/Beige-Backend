@@ -6,21 +6,21 @@ const UserSchema = new mongoose.Schema({
     },
     lastname: {
         type: String,
-        default : ""
+        default: ""
     },
     mobile: {
         type: String,
     },
-    dailCode : {
+    dailCode: {
         type: String,
     },
     dob: {
         type: String,
-        default : ""
+        default: ""
     },
     gender: {
         type: String,
-        default : ""
+        default: ""
     },
     email: {
         type: String,
@@ -33,21 +33,37 @@ const UserSchema = new mongoose.Schema({
         required: true,
         minlength: 6,
     },
-    default_address:{
-        type: String, 
+
+    isBlocked: {
+        type: Boolean,
+        default: false,
+        index: true
     },
-    other_address:[{
+
+    tags: {
+        type: [String],
+        enum: ["VIP", "WHOLESALE"],
+        default: []
+    },
+    default_address: {
+        type: String,
+    },
+    other_address: [{
         firstname: { type: String, default: "" },
         lastname: { type: String, default: "" },
         address: { type: String, default: "" },
         mobilenumber: { type: String, default: "" },
         addressType: { type: String, default: "" },
-        date: {type: Date,default: Date.now}
+        date: { type: Date, default: Date.now }
     }],
-    lastloginIpAddress:{
-        type:String,
-        default:""
+    lastloginIpAddress: {
+        type: String,
+        default: ""
     },
+    blockedAt: { type: Date, default: null },
+    blockedBy: { type: mongoose.Schema.Types.ObjectId, ref: "Admin", default: null },
+    passwordResetTokenHash: { type: String, default: "" },
+    passwordResetExpires: { type: Date, default: null },
 });
 
 module.exports = mongoose.model("User", UserSchema);
