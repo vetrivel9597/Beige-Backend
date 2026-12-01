@@ -5,9 +5,6 @@ const ReviewModel = require("../../models/Review");
 const ProductModel = require("../../models/Product");
 const UserModel = require("../../models/User");
 
-// --------------------------------------------------
-// HELPERS
-// --------------------------------------------------
 
 const isValidObjectId = (id) => {
     return mongoose.Types.ObjectId.isValid(id);
@@ -39,7 +36,6 @@ const populateReview = (query) => {
         .populate("userId", USER_FIELDS);
 };
 
-// Format review response
 const formatReview = (review) => {
     if (!review) return null;
 
@@ -53,7 +49,6 @@ const formatReview = (review) => {
 
     let createdAt = rest.createdAt || rest.reviewedAt || null;
 
-    // Fallback if createdAt is unavailable
     if (!createdAt && rest._id) {
         try {
             createdAt = new mongoose.Types.ObjectId(
@@ -83,7 +78,6 @@ const formatReview = (review) => {
     };
 };
 
-// Common error response
 const serverError = (res, error, message) => {
     console.error(message, error);
 
@@ -93,10 +87,6 @@ const serverError = (res, error, message) => {
     });
 };
 
-// --------------------------------------------------
-// GET ALL REVIEWS
-// GET /admin/reviews
-// --------------------------------------------------
 
 exports.getAllReviews = async (req, res) => {
     try {
@@ -122,7 +112,6 @@ exports.getAllReviews = async (req, res) => {
 
         const filter = {};
 
-        // Status filter
         if (status) {
             const normalizedStatus = String(status).toUpperCase();
 
@@ -140,7 +129,6 @@ exports.getAllReviews = async (req, res) => {
             filter.status = normalizedStatus;
         }
 
-        // Rating filter
         if (rating !== undefined && rating !== "") {
             const ratingNumber = Number(rating);
 
@@ -158,21 +146,18 @@ exports.getAllReviews = async (req, res) => {
             filter.rating = ratingNumber;
         }
 
-        // Flagged filter
         if (isFlagged === "true") {
             filter.isFlagged = true;
         } else if (isFlagged === "false") {
             filter.isFlagged = false;
         }
 
-        // Featured filter
         if (isFeatured === "true") {
             filter.isFeatured = true;
         } else if (isFeatured === "false") {
             filter.isFeatured = false;
         }
 
-        // Date filter
         if (startDate || endDate) {
             const dateFilter = {};
 
@@ -218,7 +203,6 @@ exports.getAllReviews = async (req, res) => {
             filter.createdAt = dateFilter;
         }
 
-        // Search customer, product and review text
         if (search && search.trim()) {
             const regex = new RegExp(
                 escapeRegex(search.trim()),
@@ -368,10 +352,7 @@ exports.getAllReviews = async (req, res) => {
     }
 };
 
-// --------------------------------------------------
-// GET SINGLE REVIEW
-// GET /admin/reviews/:id
-// --------------------------------------------------
+
 
 exports.getSingleReview = async (req, res) => {
     try {
@@ -410,10 +391,7 @@ exports.getSingleReview = async (req, res) => {
     }
 };
 
-// --------------------------------------------------
-// APPROVE REVIEW
-// PATCH /admin/reviews/approve/:id
-// --------------------------------------------------
+
 
 exports.approveReview = async (req, res) => {
     try {
@@ -442,7 +420,6 @@ exports.approveReview = async (req, res) => {
             });
         }
 
-        // Required references must exist
         if (!review.userId || !review.productId) {
             return res.status(400).json({
                 status: false,
@@ -450,10 +427,7 @@ exports.approveReview = async (req, res) => {
             });
         }
 
-        // Update only moderation fields. Calling save() here revalidates every
-        // field in older/imported review documents; a malformed stored date
-        // (for example { $date: "..." }) would prevent approval even though
-        // this action does not change that date.
+
         const update = {
             $set: {
                 status: "APPROVED",
@@ -496,11 +470,7 @@ exports.approveReview = async (req, res) => {
     }
 };
 
-// --------------------------------------------------
-// REJECT REVIEW
-// PATCH /admin/reviews/reject/:id
-// Body: { reason: "..." }
-// --------------------------------------------------
+
 
 exports.rejectReview = async (req, res) => {
     try {
@@ -547,8 +517,7 @@ exports.rejectReview = async (req, res) => {
             });
         }
 
-        // Avoid validating unrelated legacy fields (including imported
-        // Extended JSON dates) when changing only moderation state.
+
         const updatedReview = await ReviewModel.findOneAndUpdate(
             { _id: id, status: { $ne: "REJECTED" } },
             {
@@ -589,11 +558,7 @@ exports.rejectReview = async (req, res) => {
     }
 };
 
-// --------------------------------------------------
-// REPLY TO REVIEW
-// POST /admin/reviews/reply/:id
-// Body: { message: "..." }
-// --------------------------------------------------
+
 
 exports.replyToReview = async (req, res) => {
     try {
@@ -640,8 +605,7 @@ exports.replyToReview = async (req, res) => {
             });
         }
 
-        // Save just the reply fields so malformed dates or missing references
-        // on older review documents do not block this moderation action.
+
         const updatedReview = await ReviewModel.findOneAndUpdate(
             { _id: id, status: "APPROVED" },
             {
@@ -680,11 +644,6 @@ exports.replyToReview = async (req, res) => {
     }
 };
 
-// --------------------------------------------------
-// FEATURE / UNFEATURE REVIEW
-// PATCH /admin/reviews/feature/:id
-// Body: { isFeatured: true }
-// --------------------------------------------------
 
 exports.featureReview = async (req, res) => {
     try {
@@ -751,10 +710,6 @@ exports.featureReview = async (req, res) => {
     }
 };
 
-// --------------------------------------------------
-// DELETE REVIEW
-// DELETE /admin/reviews/:id
-// --------------------------------------------------
 
 exports.deleteReview = async (req, res) => {
     try {
