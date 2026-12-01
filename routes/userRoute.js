@@ -14,6 +14,7 @@ const multer = require("multer");
 const AiController = require("../Controllers/AiController.js");
 const AuthController = require("../Controllers/AuthController.js");
 const aiAnalysisController = require("../Controllers/AIAnalysisController.js")
+const ReviewController = require("../Controllers/ReviewController.js");
 require('../config/environment');
 
 
@@ -99,6 +100,8 @@ router.get('/api/product/:category/:pagelink', async (req, res, next) => {
     res.json({ status: true, product });
   } catch (error) { next(error); }
 });
+router.get('/products/:productId/reviews', optionalAuth, ReviewController.listProductReviews);
+router.post('/products/:productId/reviews', userauth, ReviewController.createProductReview);
 router.get('/api/auth/me', userauth, Userroute.getCurrentUser);
 router.post('/api/auth/logout', userauth, Userroute.logout);
 router.get('/api/ai/analyses', userauth, aiAnalysisController.list);
