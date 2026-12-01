@@ -30,4 +30,4 @@ const SiteAddressSchema = new mongoose.Schema({
 // module.exports = mongoose.model("siteaddress", SiteAddressSchema);
 module.exports =
   mongoose.models.siteaddress ||
-  mongoose.model("siteaddress", siteAddressSchema);
+  mongoose.model("siteaddress", SiteAddressSchema);

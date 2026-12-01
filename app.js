@@ -40,7 +40,17 @@ console.log('Allowed CORS Origins:', allowedOrigins);
 
 app.use(cors({
   origin(origin, callback) {
-    if (!origin || allowedOrigins.includes(origin)) {
+    let isLocalDevelopmentOrigin = false;
+    if (process.env.NODE_ENV !== 'production' && origin) {
+      try {
+        const { hostname } = new URL(origin);
+        isLocalDevelopmentOrigin = ['localhost', '127.0.0.1', '::1'].includes(hostname);
+      } catch (error) {
+        isLocalDevelopmentOrigin = false;
+      }
+    }
+
+    if (!origin || allowedOrigins.includes(origin) || isLocalDevelopmentOrigin) {
       return callback(null, true);
     }
 
