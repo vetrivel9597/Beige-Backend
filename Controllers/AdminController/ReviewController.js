@@ -450,13 +450,32 @@ exports.approveReview = async (req, res) => {
             });
         }
 
-        review.status = "APPROVED";
-        review.rejectedReason = "";
-        review.isFeatured = false;
-        review.moderatedBy = getAdminId(req);
-        review.moderatedAt = new Date();
+        // Update only moderation fields. Calling save() here revalidates every
+        // field in older/imported review documents; a malformed stored date
+        // (for example { $date: "..." }) would prevent approval even though
+        // this action does not change that date.
+        const update = {
+            $set: {
+                status: "APPROVED",
+                rejectedReason: "",
+                isFeatured: false,
+                moderatedBy: getAdminId(req),
+                moderatedAt: new Date(),
+            },
+        };
 
-        await review.save();
+        const updatedReview = await ReviewModel.findOneAndUpdate(
+            { _id: id, status: { $ne: "APPROVED" } },
+            update,
+            { new: true, runValidators: false }
+        );
+
+        if (!updatedReview) {
+            return res.status(409).json({
+                status: false,
+                message: "Review was changed by another request. Refresh and try again.",
+            });
+        }
 
         const result = await populateReview(
             ReviewModel.findById(id)
@@ -528,13 +547,28 @@ exports.rejectReview = async (req, res) => {
             });
         }
 
-        review.status = "REJECTED";
-        review.rejectedReason = reason.trim();
-        review.isFeatured = false;
-        review.moderatedBy = getAdminId(req);
-        review.moderatedAt = new Date();
+        // Avoid validating unrelated legacy fields (including imported
+        // Extended JSON dates) when changing only moderation state.
+        const updatedReview = await ReviewModel.findOneAndUpdate(
+            { _id: id, status: { $ne: "REJECTED" } },
+            {
+                $set: {
+                    status: "REJECTED",
+                    rejectedReason: reason.trim(),
+                    isFeatured: false,
+                    moderatedBy: getAdminId(req),
+                    moderatedAt: new Date(),
+                },
+            },
+            { new: true, runValidators: false }
+        );
 
-        await review.save();
+        if (!updatedReview) {
+            return res.status(409).json({
+                status: false,
+                message: "Review was changed by another request. Refresh and try again.",
+            });
+        }
 
         const result = await populateReview(
             ReviewModel.findById(id)
@@ -606,11 +640,26 @@ exports.replyToReview = async (req, res) => {
             });
         }
 
-        review.adminReply = message.trim();
-        review.repliedBy = getAdminId(req);
-        review.repliedAt = new Date();
+        // Save just the reply fields so malformed dates or missing references
+        // on older review documents do not block this moderation action.
+        const updatedReview = await ReviewModel.findOneAndUpdate(
+            { _id: id, status: "APPROVED" },
+            {
+                $set: {
+                    adminReply: message.trim(),
+                    repliedBy: getAdminId(req),
+                    repliedAt: new Date(),
+                },
+            },
+            { new: true, runValidators: false }
+        );
 
-        await review.save();
+        if (!updatedReview) {
+            return res.status(409).json({
+                status: false,
+                message: "Review status changed before the reply was saved. Refresh and try again.",
+            });
+        }
 
         const result = await populateReview(
             ReviewModel.findById(id)
