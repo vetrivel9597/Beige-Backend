@@ -12,7 +12,6 @@ const CustomerNote = require("../../models/CustomerNoteModel");
 const PrivacyRequest = require("../../models/PrivacyRequestModel");
 const sendEmail = require("../../utils/sendEmail");
 
-
 const INACTIVE_DAYS = Number(process.env.CUSTOMER_INACTIVE_DAYS) || 90;
 const RESET_LINK_MINUTES = 30;
 const EXPORT_LINK_MINUTES = 10;
@@ -23,23 +22,22 @@ const EXPORT_DIR = path.join(process.cwd(), "private-exports");
 const USER_HIDDEN_FIELDS =
     "-password -passwordResetTokenHash -passwordResetExpires";
 
+const isValidObjectId = (id) =>
+    mongoose.Types.ObjectId.isValid(id);
 
+const escapeRegex = (value) =>
+    value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-const ok = (res, data = {}, message = "Success", code = 200) =>
-    res.status(code).json({ status: true, message, ...data });
+const getAdminId = (req) => {
+    const id =
+        req.user?._id ||
+        req.admin?._id ||
+        req.adminId ||
+        req.user?.id ||
+        null;
 
-const fail = (res, message, code = 400) =>
-    res.status(code).json({ status: false, message });
-
-const serverError = (res, error, label) => {
-    console.error(`${label}:`, error);
-    return fail(res, "Something went wrong. Please try again.", 500);
+    return isValidObjectId(id) ? id : null;
 };
-
-const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-const getAdminId = (req) =>
-    req.user?._id || req.admin?._id || req.adminId || req.user?.id || null;
 
 const sha256 = (value) =>
     crypto.createHash("sha256").update(value).digest("hex");
@@ -47,15 +45,16 @@ const sha256 = (value) =>
 const fullName = (user) =>
     [user.username, user.lastname].filter(Boolean).join(" ").trim() || "-";
 
-const createdAtOf = (user) => user.createdAt || user._id.getTimestamp();
+const createdAtOf = (user) =>
+    user.createdAt || user._id.getTimestamp();
 
-const getCutoff = () => new Date(Date.now() - INACTIVE_DAYS * 24 * 60 * 60 * 1000);
+const getCutoff = () =>
+    new Date(Date.now() - INACTIVE_DAYS * 24 * 60 * 60 * 1000);
 
 const objectIdFromDate = (date) =>
     new mongoose.Types.ObjectId(
         Math.floor(date.getTime() / 1000).toString(16) + "0000000000000000"
     );
-
 
 const getActivityContext = async () => {
     const cutoff = getCutoff();
@@ -72,16 +71,19 @@ const buildStatusFilter = (status, { recentIds, boundary }) => {
     switch (status) {
         case "BLOCKED":
             return { isBlocked: true };
+
         case "ACTIVE":
             return {
                 isBlocked: { $ne: true },
                 $or: [{ _id: { $in: recentIds } }, { _id: { $gte: boundary } }],
             };
+
         case "INACTIVE":
             return {
                 isBlocked: { $ne: true },
                 _id: { $nin: recentIds, $lt: boundary },
             };
+
         default:
             return null;
     }
@@ -92,7 +94,7 @@ const deriveStatus = (user, lastOrderDate, cutoff) => {
 
     const lastActivity = [lastOrderDate, createdAtOf(user)]
         .filter(Boolean)
-        .map((d) => new Date(d))
+        .map((date) => new Date(date))
         .sort((a, b) => b - a)[0];
 
     return lastActivity >= cutoff ? "ACTIVE" : "INACTIVE";
@@ -108,9 +110,15 @@ const ORDER_STATS_GROUP = {
 
 const getOrderStats = async (userIds) => {
     const rows = await Order.aggregate([
-        { $match: { userid: { $in: userIds }, orderStatus: { $ne: "CANCELLED" } } },
+        {
+            $match: {
+                userid: { $in: userIds },
+                orderStatus: { $ne: "CANCELLED" },
+            },
+        },
         { $group: { _id: "$userid", ...ORDER_STATS_GROUP } },
     ]);
+
     return new Map(rows.map((row) => [String(row._id), row]));
 };
 
@@ -119,21 +127,32 @@ const getAiCounts = async (userIds) => {
         { $match: { userId: { $in: userIds } } },
         { $group: { _id: "$userId", count: { $sum: 1 } } },
     ]);
+
     return new Map(rows.map((row) => [String(row._id), row.count]));
 };
 
 const getSummary = async (context) => {
-    const [totalCustomers, blockedCustomers, activeCustomers, inactiveCustomers, spendRows] =
-        await Promise.all([
-            User.countDocuments({}),
-            User.countDocuments(buildStatusFilter("BLOCKED", context)),
-            User.countDocuments(buildStatusFilter("ACTIVE", context)),
-            User.countDocuments(buildStatusFilter("INACTIVE", context)),
-            Order.aggregate([
-                { $match: { paymentStatus: "PAID", orderStatus: { $ne: "CANCELLED" } } },
-                { $group: { _id: null, total: { $sum: "$amount" } } },
-            ]),
-        ]);
+    const [
+        totalCustomers,
+        blockedCustomers,
+        activeCustomers,
+        inactiveCustomers,
+        spendRows,
+    ] = await Promise.all([
+        User.countDocuments({}),
+        User.countDocuments(buildStatusFilter("BLOCKED", context)),
+        User.countDocuments(buildStatusFilter("ACTIVE", context)),
+        User.countDocuments(buildStatusFilter("INACTIVE", context)),
+        Order.aggregate([
+            {
+                $match: {
+                    paymentStatus: "PAID",
+                    orderStatus: { $ne: "CANCELLED" },
+                },
+            },
+            { $group: { _id: null, total: { $sum: "$amount" } } },
+        ]),
+    ]);
 
     return {
         totalCustomers,
@@ -146,6 +165,7 @@ const getSummary = async (context) => {
 
 const summariseAnalysis = (item) => {
     const source = item.mode === "skin" ? item.analysis : item.makeup;
+
     return (
         source?.summary ||
         source?.overview ||
@@ -215,17 +235,19 @@ const buildAddresses = (user, siteAddresses) => {
 
 const getReviews = async (userId) => {
     const Review = mongoose.models.Review;
+
     if (!Review) return [];
 
     return Review.find({ userId }).sort({ createdAt: -1 }).limit(50).lean();
 };
 
-
-
 exports.getCustomers = async (req, res) => {
     try {
         const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
-        const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 10, 1), 100);
+        const limit = Math.min(
+            Math.max(parseInt(req.query.limit, 10) || 10, 1),
+            100
+        );
         const search = String(req.query.search || "").trim();
         const status = String(req.query.status || "").toUpperCase();
 
@@ -234,6 +256,7 @@ exports.getCustomers = async (req, res) => {
 
         if (search) {
             const regex = new RegExp(escapeRegex(search), "i");
+
             and.push({
                 $or: [
                     { username: regex },
@@ -260,6 +283,7 @@ exports.getCustomers = async (req, res) => {
         }
 
         const statusFilter = buildStatusFilter(status, context);
+
         if (statusFilter) and.push(statusFilter);
 
         const filter = and.length ? { $and: and } : {};
@@ -276,6 +300,7 @@ exports.getCustomers = async (req, res) => {
         ]);
 
         const ids = users.map((user) => user._id);
+
         const [orderStats, aiCounts] = await Promise.all([
             getOrderStats(ids),
             getAiCounts(ids),
@@ -303,45 +328,80 @@ exports.getCustomers = async (req, res) => {
             };
         });
 
-        return ok(res, { customers, total, page, limit, summary });
+        return res.status(200).json({
+            status: true,
+            message: "Customers fetched successfully",
+            data: {
+                customers,
+                total,
+                page,
+                limit,
+                summary,
+            },
+        });
     } catch (error) {
-        return serverError(res, error, "getCustomers");
+        console.error("GET CUSTOMERS ERROR:", error);
+
+        return res.status(500).json({
+            status: false,
+            message: error.message || "Failed to fetch customers",
+        });
     }
 };
-
-
 
 exports.getCustomerById = async (req, res) => {
     try {
         const { id } = req.params;
-        if (!mongoose.isValidObjectId(id)) return fail(res, "Invalid customer ID");
+
+        if (!isValidObjectId(id)) {
+            return res.status(400).json({
+                status: false,
+                message: "Invalid customer ID",
+            });
+        }
 
         const user = await User.findById(id).select(USER_HIDDEN_FIELDS).lean();
-        if (!user) return fail(res, "Customer not found", 404);
+
+        if (!user) {
+            return res.status(404).json({
+                status: false,
+                message: "Customer not found",
+            });
+        }
 
         const userId = user._id;
         const cutoff = getCutoff();
 
-        const [orderStats, orders, siteAddresses, aiRows, wishlistRows, reviews, notes] =
-            await Promise.all([
-                getOrderStats([userId]),
-                Order.find({ userid: userId })
-                    .sort({ orderdate: -1 })
-                    .limit(50)
-                    .select("orderId orderdate amount paymentStatus orderStatus")
-                    .lean(),
-                SiteAddress.find({ userId }).sort({ createdAt: -1 }).lean(),
-                AIAnalysis.find({ userId }).sort({ createdAt: -1 }).limit(50).lean(),
-                Wishlist.find({ userId })
-                    .sort({ createdAt: -1 })
-                    .populate("productId", "productname price sellingPrice final_price productimages")
-                    .lean(),
-                getReviews(userId),
-                CustomerNote.find({ userId })
-                    .sort({ createdAt: -1 })
-                    .populate("createdBy", "name username email")
-                    .lean(),
-            ]);
+        const [
+            orderStats,
+            orders,
+            siteAddresses,
+            aiRows,
+            wishlistRows,
+            reviews,
+            notes,
+        ] = await Promise.all([
+            getOrderStats([userId]),
+            Order.find({ userid: userId })
+                .sort({ orderdate: -1 })
+                .limit(50)
+                .select("orderId orderdate amount paymentStatus orderStatus")
+                .lean(),
+            SiteAddress.find({ userId }).sort({ createdAt: -1 }).lean(),
+            AIAnalysis.find({ userId }).sort({ createdAt: -1 }).limit(50).lean(),
+            Wishlist.find({ userId })
+                .sort({ createdAt: -1 })
+                .populate(
+                    "productId",
+                    "productname price sellingPrice final_price productimages"
+                )
+                .lean(),
+            getReviews(userId),
+            CustomerNote.find({ userId })
+                .sort({ createdAt: -1 })
+                .populate("createdBy", "name username email")
+                .lean(),
+        ]);
 
         const stats = orderStats.get(String(userId)) || {};
         const aiCount = await AIAnalysis.countDocuments({ userId });
@@ -399,18 +459,31 @@ exports.getCustomerById = async (req, res) => {
             })),
         };
 
-        return ok(res, { customer });
+        return res.status(200).json({
+            status: true,
+            message: "Customer fetched successfully",
+            data: customer,
+        });
     } catch (error) {
-        return serverError(res, error, "getCustomerById");
+        console.error("GET SINGLE CUSTOMER ERROR:", error);
+
+        return res.status(500).json({
+            status: false,
+            message: error.message || "Failed to fetch customer",
+        });
     }
 };
 
-
-
-const setBlocked = (blocked) => async (req, res) => {
+const updateBlockStatus = async (req, res, blocked) => {
     try {
         const { id } = req.params;
-        if (!mongoose.isValidObjectId(id)) return fail(res, "Invalid customer ID");
+
+        if (!isValidObjectId(id)) {
+            return res.status(400).json({
+                status: false,
+                message: "Invalid customer ID",
+            });
+        }
 
         const user = await User.findByIdAndUpdate(
             id,
@@ -424,32 +497,65 @@ const setBlocked = (blocked) => async (req, res) => {
             { new: true }
         ).select(USER_HIDDEN_FIELDS);
 
-        if (!user) return fail(res, "Customer not found", 404);
+        if (!user) {
+            return res.status(404).json({
+                status: false,
+                message: "Customer not found",
+            });
+        }
 
-        return ok(
-            res,
-            { isBlocked: user.isBlocked },
-            blocked ? "Customer blocked successfully" : "Customer unblocked successfully"
-        );
+        return res.status(200).json({
+            status: true,
+            message: blocked
+                ? "Customer blocked successfully"
+                : "Customer unblocked successfully",
+            data: { isBlocked: user.isBlocked },
+        });
     } catch (error) {
-        return serverError(res, error, blocked ? "blockCustomer" : "unblockCustomer");
+        console.error(
+            blocked ? "BLOCK CUSTOMER ERROR:" : "UNBLOCK CUSTOMER ERROR:",
+            error
+        );
+
+        return res.status(500).json({
+            status: false,
+            message:
+                error.message ||
+                (blocked ? "Failed to block customer" : "Failed to unblock customer"),
+        });
     }
 };
 
-exports.blockCustomer = setBlocked(true);
-exports.unblockCustomer = setBlocked(false);
+exports.blockCustomer = (req, res) => updateBlockStatus(req, res, true);
 
-
+exports.unblockCustomer = (req, res) => updateBlockStatus(req, res, false);
 
 exports.sendResetPasswordLink = async (req, res) => {
-    const { id } = req.params;
-
     try {
-        if (!mongoose.isValidObjectId(id)) return fail(res, "Invalid customer ID");
+        const { id } = req.params;
+
+        if (!isValidObjectId(id)) {
+            return res.status(400).json({
+                status: false,
+                message: "Invalid customer ID",
+            });
+        }
 
         const user = await User.findById(id).select("email username");
-        if (!user) return fail(res, "Customer not found", 404);
-        if (!user.email) return fail(res, "Customer has no registered email");
+
+        if (!user) {
+            return res.status(404).json({
+                status: false,
+                message: "Customer not found",
+            });
+        }
+
+        if (!user.email) {
+            return res.status(400).json({
+                status: false,
+                message: "Customer has no registered email",
+            });
+        }
 
         const token = crypto.randomBytes(32).toString("hex");
 
@@ -458,7 +564,9 @@ exports.sendResetPasswordLink = async (req, res) => {
             {
                 $set: {
                     passwordResetTokenHash: sha256(token),
-                    passwordResetExpires: new Date(Date.now() + RESET_LINK_MINUTES * 60 * 1000),
+                    passwordResetExpires: new Date(
+                        Date.now() + RESET_LINK_MINUTES * 60 * 1000
+                    ),
                 },
             }
         );
@@ -481,28 +589,63 @@ exports.sendResetPasswordLink = async (req, res) => {
                 { _id: id },
                 { $set: { passwordResetTokenHash: "", passwordResetExpires: null } }
             );
-            console.error("Reset email error:", mailError);
-            return fail(res, "Could not send the reset email", 502);
+
+            console.error("RESET PASSWORD EMAIL ERROR:", mailError);
+
+            return res.status(502).json({
+                status: false,
+                message: "Could not send the reset email",
+            });
         }
 
-        return ok(res, {}, "Password reset link sent successfully");
+        return res.status(200).json({
+            status: true,
+            message: "Password reset link sent successfully",
+        });
     } catch (error) {
-        return serverError(res, error, "sendResetPasswordLink");
+        console.error("RESET PASSWORD LINK ERROR:", error);
+
+        return res.status(500).json({
+            status: false,
+            message: error.message || "Failed to send password reset link",
+        });
     }
 };
-
 
 exports.addNote = async (req, res) => {
     try {
         const { id } = req.params;
         const note = String(req.body?.note || "").trim();
 
-        if (!mongoose.isValidObjectId(id)) return fail(res, "Invalid customer ID");
-        if (!note) return fail(res, "Note is required");
-        if (note.length > 2000) return fail(res, "Note is too long (max 2000 characters)");
+        if (!isValidObjectId(id)) {
+            return res.status(400).json({
+                status: false,
+                message: "Invalid customer ID",
+            });
+        }
+
+        if (!note) {
+            return res.status(400).json({
+                status: false,
+                message: "Note is required",
+            });
+        }
+
+        if (note.length > 2000) {
+            return res.status(400).json({
+                status: false,
+                message: "Note is too long (max 2000 characters)",
+            });
+        }
 
         const exists = await User.exists({ _id: id });
-        if (!exists) return fail(res, "Customer not found", 404);
+
+        if (!exists) {
+            return res.status(404).json({
+                status: false,
+                message: "Customer not found",
+            });
+        }
 
         const created = await CustomerNote.create({
             userId: id,
@@ -510,27 +653,48 @@ exports.addNote = async (req, res) => {
             createdBy: getAdminId(req),
         });
 
-        return ok(res, { note: created }, "Note added successfully", 201);
+        return res.status(201).json({
+            status: true,
+            message: "Note added successfully",
+            data: created,
+        });
     } catch (error) {
-        return serverError(res, error, "addNote");
+        console.error("ADD NOTE ERROR:", error);
+
+        return res.status(500).json({
+            status: false,
+            message: error.message || "Failed to add note",
+        });
     }
 };
-
-
 
 exports.updateTags = async (req, res) => {
     try {
         const { id } = req.params;
         const tags = req.body?.tags;
 
-        if (!mongoose.isValidObjectId(id)) return fail(res, "Invalid customer ID");
-        if (!Array.isArray(tags)) return fail(res, "Tags must be an array");
+        if (!isValidObjectId(id)) {
+            return res.status(400).json({
+                status: false,
+                message: "Invalid customer ID",
+            });
+        }
+
+        if (!Array.isArray(tags)) {
+            return res.status(400).json({
+                status: false,
+                message: "Tags must be an array",
+            });
+        }
 
         const cleaned = [...new Set(tags.map((tag) => String(tag).toUpperCase()))];
         const invalid = cleaned.filter((tag) => !ALLOWED_TAGS.includes(tag));
 
         if (invalid.length) {
-            return fail(res, `Invalid tag: ${invalid.join(", ")}. Allowed: ${ALLOWED_TAGS.join(", ")}`);
+            return res.status(400).json({
+                status: false,
+                message: `Invalid tag: ${invalid.join(", ")}. Allowed: ${ALLOWED_TAGS.join(", ")}`,
+            });
         }
 
         const user = await User.findByIdAndUpdate(
@@ -539,31 +703,62 @@ exports.updateTags = async (req, res) => {
             { new: true }
         ).select("tags");
 
-        if (!user) return fail(res, "Customer not found", 404);
+        if (!user) {
+            return res.status(404).json({
+                status: false,
+                message: "Customer not found",
+            });
+        }
 
-        return ok(res, { tags: user.tags }, "Customer tag updated");
+        return res.status(200).json({
+            status: true,
+            message: "Customer tag updated",
+            data: { tags: user.tags },
+        });
     } catch (error) {
-        return serverError(res, error, "updateTags");
+        console.error("UPDATE TAGS ERROR:", error);
+
+        return res.status(500).json({
+            status: false,
+            message: error.message || "Failed to update customer tag",
+        });
     }
 };
 
-
-
 exports.requestDataExport = async (req, res) => {
+    console.log('before requestDataExport')
+
+    let request;
+    let filePath;
+
+
     try {
         const { id } = req.params;
-        if (!mongoose.isValidObjectId(id)) return fail(res, "Invalid customer ID");
+
+        if (!isValidObjectId(id)) {
+            return res.status(400).json({
+                status: false,
+                message: "Invalid customer ID",
+            });
+        }
 
         const user = await User.findById(id).select(USER_HIDDEN_FIELDS).lean();
-        if (!user) return fail(res, "Customer not found", 404);
 
-        const [orders, wishlist, aiHistory, siteAddresses, reviews] = await Promise.all([
-            Order.find({ userid: id }).lean(),
-            Wishlist.find({ userId: id }).lean(),
-            AIAnalysis.find({ userId: id }).lean(),
-            SiteAddress.find({ userId: id }).lean(),
-            getReviews(id),
-        ]);
+        if (!user) {
+            return res.status(404).json({
+                status: false,
+                message: "Customer not found",
+            });
+        }
+
+        const [orders, wishlist, aiHistory, siteAddresses, reviews] =
+            await Promise.all([
+                Order.find({ userid: id }).lean(),
+                Wishlist.find({ userId: id }).lean(),
+                AIAnalysis.find({ userId: id }).lean(),
+                SiteAddress.find({ userId: id }).lean(),
+                getReviews(id),
+            ]);
 
         const exportData = {
             exportedAt: new Date().toISOString(),
@@ -575,47 +770,77 @@ exports.requestDataExport = async (req, res) => {
             reviews,
         };
 
-        console.log('exportData', exportData)
         await fs.promises.mkdir(EXPORT_DIR, { recursive: true });
 
-        const request = await PrivacyRequest.create({
+        request = await PrivacyRequest.create({
             userId: id,
             type: "EXPORT",
             status: "PENDING",
             requestedBy: getAdminId(req),
         });
 
+        filePath = path.join(EXPORT_DIR, `${request._id}.json`);
 
-        console.log('request-------', request)
-
-        const filePath = path.join(EXPORT_DIR, `${request._id}.json`);
-        await fs.promises.writeFile(filePath, JSON.stringify(exportData, null, 2), "utf8");
+        await fs.promises.writeFile(
+            filePath,
+            JSON.stringify(exportData, null, 2),
+            "utf8"
+        );
 
         const token = crypto.randomBytes(32).toString("hex");
 
         request.filePath = filePath;
         request.downloadTokenHash = sha256(token);
-        request.downloadExpiresAt = new Date(Date.now() + EXPORT_LINK_MINUTES * 60 * 1000);
+        request.downloadExpiresAt = new Date(
+            Date.now() + EXPORT_LINK_MINUTES * 60 * 1000
+        );
         request.status = "COMPLETED";
         request.completedAt = new Date();
+
         await request.save();
 
-        const base = process.env.API_BASE_URL || `${req.protocol}://${req.get("host")}`;
-        const downloadUrl = `${base}${req.baseUrl}/customers/privacy/download/${token}`;
-
-        return ok(
-            res,
-            { downloadUrl, expiresInMinutes: EXPORT_LINK_MINUTES },
-            "Customer data export created"
+        const configuredBase = new URL(
+            process.env.API_BASE_URL || `${req.protocol}://${req.get("host")}`
         );
+
+        const routePrefix = (req.baseUrl || "").replace(/\/+$/, "");
+        let basePath = configuredBase.pathname.replace(/\/+$/, "");
+
+        if (routePrefix && !basePath.endsWith(routePrefix)) {
+            basePath = `${basePath}${routePrefix}`;
+        }
+
+        configuredBase.pathname = `${basePath}/customers/privacy/download/${token}`;
+        configuredBase.search = "";
+        configuredBase.hash = "";
+
+        const downloadUrl = configuredBase.toString();
+
+        return res.status(200).json({
+            status: true,
+            message: "Customer data export created",
+            data: {
+                downloadUrl,
+                expiresInMinutes: EXPORT_LINK_MINUTES,
+            },
+        });
     } catch (error) {
-        console.log('Enter the Error ')
-        console.log('errorMesssage', error)
-        return serverError(res, error, "requestDataExport");
+
+        console.log('error-----------', error)
+        if (filePath) await fs.promises.unlink(filePath).catch(() => { });
+
+        if (request?._id) {
+            await PrivacyRequest.deleteOne({ _id: request._id }).catch(() => { });
+        }
+
+        console.error("REQUEST DATA EXPORT ERROR:", error);
+
+        return res.status(500).json({
+            status: false,
+            message: error.message || "Failed to export customer data",
+        });
     }
 };
-
-
 
 exports.downloadExport = async (req, res) => {
     try {
@@ -627,7 +852,10 @@ exports.downloadExport = async (req, res) => {
         });
 
         if (!request || !request.filePath || !fs.existsSync(request.filePath)) {
-            return fail(res, "This download link is invalid or has expired", 410);
+            return res.status(410).json({
+                status: false,
+                message: "This download link is invalid or has expired",
+            });
         }
 
         res.setHeader("Cache-Control", "no-store");
@@ -641,26 +869,45 @@ exports.downloadExport = async (req, res) => {
                 // One-time use: mark as used and delete the file
                 request.downloadedAt = new Date();
                 request.downloadTokenHash = "";
+
                 const file = request.filePath;
+
                 request.filePath = "";
+
                 await request.save();
+
                 fs.promises.unlink(file).catch(() => { });
             }
         );
     } catch (error) {
-        return serverError(res, error, "downloadExport");
+        console.error("DOWNLOAD EXPORT ERROR:", error);
+
+        return res.status(500).json({
+            status: false,
+            message: error.message || "Failed to download export",
+        });
     }
 };
-
-
 
 exports.requestAccountDeletion = async (req, res) => {
     try {
         const { id } = req.params;
-        if (!mongoose.isValidObjectId(id)) return fail(res, "Invalid customer ID");
+
+        if (!isValidObjectId(id)) {
+            return res.status(400).json({
+                status: false,
+                message: "Invalid customer ID",
+            });
+        }
 
         const exists = await User.exists({ _id: id });
-        if (!exists) return fail(res, "Customer not found", 404);
+
+        if (!exists) {
+            return res.status(404).json({
+                status: false,
+                message: "Customer not found",
+            });
+        }
 
         const pending = await PrivacyRequest.findOne({
             userId: id,
@@ -669,7 +916,10 @@ exports.requestAccountDeletion = async (req, res) => {
         });
 
         if (pending) {
-            return fail(res, "A deletion request for this customer is already pending", 409);
+            return res.status(409).json({
+                status: false,
+                message: "A deletion request for this customer is already pending",
+            });
         }
 
         const request = await PrivacyRequest.create({
@@ -679,13 +929,17 @@ exports.requestAccountDeletion = async (req, res) => {
             requestedBy: getAdminId(req),
         });
 
-        return ok(
-            res,
-            { requestId: request._id },
-            "Customer deletion request submitted",
-            201
-        );
+        return res.status(201).json({
+            status: true,
+            message: "Customer deletion request submitted",
+            data: { requestId: request._id },
+        });
     } catch (error) {
-        return serverError(res, error, "requestAccountDeletion");
+        console.error("REQUEST ACCOUNT DELETION ERROR:", error);
+
+        return res.status(500).json({
+            status: false,
+            message: error.message || "Failed to submit deletion request",
+        });
     }
 };

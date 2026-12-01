@@ -32,6 +32,7 @@ const OrderController = require("../Controllers/AdminController/OrderController"
 const ReturnController = require("../Controllers/AdminController/ReturnController");
 const PaymentController = require("../Controllers/AdminController/PaymentDetail");
 const CustomerController = require("../Controllers/AdminController/CustomerController");
+const ReviewController = require("../Controllers/AdminController/ReviewController");
 
 
 
@@ -298,8 +299,6 @@ router.get("/failed-payments", AuthAdmin, PaymentController.getFailedPayments);
 
 
 
-
-
 router.get("/customers/privacy/download/:token", CustomerController.downloadExport);
 router.get("/customers", AuthAdmin, CustomerController.getCustomers);
 router.get("/customers/:id", AuthAdmin, CustomerController.getCustomerById);
@@ -310,6 +309,23 @@ router.post("/customers/:id/notes", AuthAdmin, CustomerController.addNote);
 router.put("/customers/:id/tags", AuthAdmin, CustomerController.updateTags);
 router.post("/customers/:id/privacy/export", AuthAdmin, CustomerController.requestDataExport);
 router.post("/customers/:id/privacy/delete", AuthAdmin, CustomerController.requestAccountDeletion);
+
+
+
+
+router.get("/reviews", AuthAdmin, ReviewController.getAllReviews);
+router.get("/reviews/:id", AuthAdmin, ReviewController.getSingleReview);
+router.patch("/reviews/approve/:id", AuthAdmin, ReviewController.approveReview);
+router.patch("/reviews/reject/:id", AuthAdmin, ReviewController.rejectReview);
+router.post("/reviews/reply/:id", AuthAdmin, ReviewController.replyToReview);
+router.patch("/reviews/feature/:id", AuthAdmin, ReviewController.featureReview);
+router.delete("/reviews/:id", AuthAdmin, ReviewController.deleteReview);
+
+
+
+
+
+
 
 
 
