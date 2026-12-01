@@ -17,7 +17,8 @@ const RESET_LINK_MINUTES = 30;
 const EXPORT_LINK_MINUTES = 10;
 const ALLOWED_TAGS = ["VIP", "WHOLESALE"];
 
-const EXPORT_DIR = path.join(process.cwd(), "private-exports");
+// Keep exports beside the backend regardless of the process launch directory.
+const EXPORT_DIR = path.join(__dirname, "../../private-exports");
 
 const USER_HIDDEN_FIELDS =
     "-password -passwordResetTokenHash -passwordResetExpires";
@@ -726,12 +727,6 @@ exports.updateTags = async (req, res) => {
 };
 
 exports.requestDataExport = async (req, res) => {
-    console.log('before requestDataExport')
-
-    let request;
-    let filePath;
-
-
     try {
         const { id } = req.params;
 
@@ -742,7 +737,7 @@ exports.requestDataExport = async (req, res) => {
             });
         }
 
-        const user = await User.findById(id).select(USER_HIDDEN_FIELDS).lean();
+        const user = await User.exists({ _id: id });
 
         if (!user) {
             return res.status(404).json({
@@ -751,14 +746,61 @@ exports.requestDataExport = async (req, res) => {
             });
         }
 
-        const [orders, wishlist, aiHistory, siteAddresses, reviews] =
-            await Promise.all([
-                Order.find({ userid: id }).lean(),
-                Wishlist.find({ userId: id }).lean(),
-                AIAnalysis.find({ userId: id }).lean(),
-                SiteAddress.find({ userId: id }).lean(),
-                getReviews(id),
-            ]);
+        const token = crypto.randomBytes(32).toString("hex");
+        const request = await PrivacyRequest.create({
+            userId: id,
+            type: "EXPORT",
+            status: "PENDING",
+            requestedBy: getAdminId(req),
+            downloadTokenHash: sha256(token),
+        });
+
+        const configuredBase = new URL(
+            process.env.API_BASE_URL || `${req.protocol}://${req.get("host")}`
+        );
+        const routePrefix = (req.baseUrl || "").replace(/\/+$/, "");
+        let basePath = configuredBase.pathname.replace(/\/+$/, "");
+        if (routePrefix && !basePath.endsWith(routePrefix)) basePath += routePrefix;
+        configuredBase.pathname = `${basePath}/customers/privacy/download/${token}`;
+        configuredBase.search = "";
+        configuredBase.hash = "";
+
+        // Respond before loading all related customer records. Large exports
+        // can otherwise exceed proxy/browser request timeouts.
+        setImmediate(() => generateCustomerExport(String(id), request._id));
+
+        return res.status(202).json({
+            status: true,
+            message: "Customer data export is being prepared",
+            data: {
+                requestId: String(request._id),
+                downloadUrl: configuredBase.toString(),
+                expiresInMinutes: EXPORT_LINK_MINUTES,
+            },
+        });
+    } catch (error) {
+        console.error("REQUEST DATA EXPORT ERROR:", error);
+
+        return res.status(500).json({
+            status: false,
+            message: error.message || "Failed to export customer data",
+        });
+    }
+};
+
+const generateCustomerExport = async (userId, requestId) => {
+    let filePath;
+    try {
+        const user = await User.findById(userId).select(USER_HIDDEN_FIELDS).lean();
+        if (!user) throw new Error("Customer not found while preparing export");
+
+        const [orders, wishlist, aiHistory, siteAddresses, reviews] = await Promise.all([
+            Order.find({ userid: userId }).lean(),
+            Wishlist.find({ userId }).lean(),
+            AIAnalysis.find({ userId }).lean(),
+            SiteAddress.find({ userId }).lean(),
+            getReviews(userId),
+        ]);
 
         const exportData = {
             exportedAt: new Date().toISOString(),
@@ -771,74 +813,49 @@ exports.requestDataExport = async (req, res) => {
         };
 
         await fs.promises.mkdir(EXPORT_DIR, { recursive: true });
+        filePath = path.join(EXPORT_DIR, `${requestId}.json`);
+        await fs.promises.writeFile(filePath, JSON.stringify(exportData, null, 2), "utf8");
 
-        request = await PrivacyRequest.create({
-            userId: id,
-            type: "EXPORT",
-            status: "PENDING",
-            requestedBy: getAdminId(req),
-        });
-
-        filePath = path.join(EXPORT_DIR, `${request._id}.json`);
-
-        await fs.promises.writeFile(
-            filePath,
-            JSON.stringify(exportData, null, 2),
-            "utf8"
+        await PrivacyRequest.findOneAndUpdate(
+            { _id: requestId, status: "PENDING" },
+            {
+                $set: {
+                    filePath,
+                    status: "COMPLETED",
+                    completedAt: new Date(),
+                    downloadExpiresAt: new Date(Date.now() + EXPORT_LINK_MINUTES * 60 * 1000),
+                },
+            }
         );
+    } catch (error) {
+        if (filePath) await fs.promises.unlink(filePath).catch(() => {});
+        console.error("GENERATE CUSTOMER EXPORT ERROR:", error);
+        await PrivacyRequest.findByIdAndUpdate(requestId, {
+            $set: { status: "REJECTED", remarks: error.message || "Failed to prepare customer export" },
+        }).catch((updateError) => console.error("UPDATE EXPORT STATUS ERROR:", updateError));
+    }
+};
 
-        const token = crypto.randomBytes(32).toString("hex");
-
-        request.filePath = filePath;
-        request.downloadTokenHash = sha256(token);
-        request.downloadExpiresAt = new Date(
-            Date.now() + EXPORT_LINK_MINUTES * 60 * 1000
-        );
-        request.status = "COMPLETED";
-        request.completedAt = new Date();
-
-        await request.save();
-
-        const configuredBase = new URL(
-            process.env.API_BASE_URL || `${req.protocol}://${req.get("host")}`
-        );
-
-        const routePrefix = (req.baseUrl || "").replace(/\/+$/, "");
-        let basePath = configuredBase.pathname.replace(/\/+$/, "");
-
-        if (routePrefix && !basePath.endsWith(routePrefix)) {
-            basePath = `${basePath}${routePrefix}`;
+exports.getDataExportStatus = async (req, res) => {
+    try {
+        const { requestId } = req.params;
+        if (!isValidObjectId(requestId)) {
+            return res.status(400).json({ status: false, message: "Invalid export request ID" });
         }
-
-        configuredBase.pathname = `${basePath}/customers/privacy/download/${token}`;
-        configuredBase.search = "";
-        configuredBase.hash = "";
-
-        const downloadUrl = configuredBase.toString();
-
+        const request = await PrivacyRequest.findOne({ _id: requestId, type: "EXPORT" })
+            .select("status remarks downloadExpiresAt")
+            .lean();
+        if (!request) return res.status(404).json({ status: false, message: "Export request not found" });
         return res.status(200).json({
             status: true,
-            message: "Customer data export created",
             data: {
-                downloadUrl,
-                expiresInMinutes: EXPORT_LINK_MINUTES,
+                status: request.status,
+                message: request.status === "REJECTED" ? request.remarks : undefined,
             },
         });
     } catch (error) {
-
-        console.log('error-----------', error)
-        if (filePath) await fs.promises.unlink(filePath).catch(() => { });
-
-        if (request?._id) {
-            await PrivacyRequest.deleteOne({ _id: request._id }).catch(() => { });
-        }
-
-        console.error("REQUEST DATA EXPORT ERROR:", error);
-
-        return res.status(500).json({
-            status: false,
-            message: error.message || "Failed to export customer data",
-        });
+        console.error("GET CUSTOMER EXPORT STATUS ERROR:", error);
+        return res.status(500).json({ status: false, message: "Failed to check export status" });
     }
 };
 
