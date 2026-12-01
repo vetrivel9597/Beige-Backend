@@ -308,6 +308,7 @@ router.post("/customers/:id/reset-password", AuthAdmin, CustomerController.sendR
 router.post("/customers/:id/notes", AuthAdmin, CustomerController.addNote);
 router.put("/customers/:id/tags", AuthAdmin, CustomerController.updateTags);
 router.post("/customers/:id/privacy/export", AuthAdmin, CustomerController.requestDataExport);
+router.get("/customers/privacy/export/:requestId/status", AuthAdmin, CustomerController.getDataExportStatus);
 router.post("/customers/:id/privacy/delete", AuthAdmin, CustomerController.requestAccountDeletion);
 
 
