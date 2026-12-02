@@ -826,8 +826,8 @@ exports.getAbandonedCarts = async (req, res) => {
     }
 
     const carts = await AbandonedCartModel.find(filter)
-      .populate("userId", "name username firstname lastname email phone")
-      .populate("items.productId", "name sku image price")
+      .populate("userId", "name username firstname lastname email phone mobile mobilenumber")
+      .populate("items.productId", "name productname sku image price")
       .sort({ lastActivityAt: -1 })
       .lean();
 
@@ -852,8 +852,8 @@ exports.getAbandonedCartById = async (req, res) => {
     }
 
     const cart = await AbandonedCartModel.findById(id)
-      .populate("userId", "name username firstname lastname email phone")
-      .populate("items.productId", "name sku image price")
+      .populate("userId", "name username firstname lastname email phone mobile mobilenumber")
+      .populate("items.productId", "name productname sku image price")
       .lean();
 
     if (!cart) {
@@ -958,8 +958,8 @@ exports.sendAbandonedCartReminder = async (req, res) => {
     }
 
     const cart = await AbandonedCartModel.findById(id)
-      .populate("userId", "name username firstname lastname email phone")
-      .populate("items.productId", "name");
+      .populate("userId", "name username firstname lastname email phone mobile mobilenumber")
+      .populate("items.productId", "name productname");
 
     if (!cart) {
       return fail(res, 404, "Cart not found");
@@ -995,7 +995,7 @@ exports.sendAbandonedCartReminder = async (req, res) => {
       const itemsHtml = cart.items
         .map(
           (item) =>
-            `<li>${item.productId?.name || "Item"} × ${item.quantity} — ${money(
+            `<li>${item.productId?.name || item.productId?.productname || "Item"} × ${item.quantity} — ${money(
               item.price * item.quantity
             )}</li>`
         )
@@ -1015,12 +1015,13 @@ exports.sendAbandonedCartReminder = async (req, res) => {
     }
 
     if (channel === "WHATSAPP") {
-      if (!customer?.phone) {
+      const phone = customer?.phone || customer?.mobile || customer?.mobilenumber;
+      if (!phone) {
         return fail(res, 400, "This customer has no phone number");
       }
 
       await sendWhatsApp({
-        to: customer.phone,
+        to: phone,
         params: [
           name,
           message?.trim() || `You have ${cart.items.length} item(s) in your cart`,
