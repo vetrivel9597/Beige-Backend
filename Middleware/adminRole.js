@@ -1,12 +1,45 @@
-const allowedRoles = new Set(['super_admin', 'catalog_manager', 'order_manager', 'support']);
+
+const allowedRoles = new Set([
+  "SUPER_ADMIN",
+  "ADMIN",
+  "SUB_ADMIN",
+]);
 
 function requireAdminRole(...roles) {
-  const permitted = new Set(roles);
+  const permitted = new Set(
+    roles.map((role) => String(role).toUpperCase())
+  );
+
   return function enforceAdminRole(req, res, next) {
-    const role = res.locals.admin?.role || 'super_admin';
-    if (!allowedRoles.has(role) || (role !== 'super_admin' && !permitted.has(role))) {
-      return res.status(403).json({ status: false, message: 'Your admin role does not allow this action.' });
+    const admin = res.locals.admin || req.admin;
+
+    if (!admin) {
+      return res.status(401).json({
+        status: false,
+        message: "Admin authentication required.",
+      });
     }
+
+    const role = String(admin.role || "").toUpperCase();
+
+    if (!allowedRoles.has(role)) {
+      return res.status(403).json({
+        status: false,
+        message: "Invalid admin role.",
+      });
+    }
+
+    if (role === "SUPER_ADMIN") {
+      return next();
+    }
+
+    if (permitted.size > 0 && !permitted.has(role)) {
+      return res.status(403).json({
+        status: false,
+        message: "Your admin role does not allow this action.",
+      });
+    }
+
     return next();
   };
 }
