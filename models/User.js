@@ -28,6 +28,13 @@ const UserSchema = new mongoose.Schema({
         trim: true,
         lowercase: true,
     },
+    referralCode: {
+        type: String,
+        uppercase: true,
+        trim: true,
+        unique: true,
+        sparse: true,
+    },
     password: {
         type: String,
         required: true,

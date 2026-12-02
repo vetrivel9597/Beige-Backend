@@ -15,6 +15,7 @@ const AiController = require("../Controllers/AiController.js");
 const AuthController = require("../Controllers/AuthController.js");
 const aiAnalysisController = require("../Controllers/AIAnalysisController.js")
 const ReviewController = require("../Controllers/ReviewController.js");
+const UserMarketingController = require("../Controllers/UserMarketingController.js");
 require('../config/environment');
 
 
@@ -93,6 +94,9 @@ router.get('/api/faqs', async (req, res, next) => {
   try { res.json({ status: true, faqs: await faqModule.find().sort({ createdAt: -1 }) }); }
   catch (error) { next(error); }
 });
+router.get('/api/marketing/rewards', UserMarketingController.getRewards);
+router.get('/api/marketing/referral', userauth, UserMarketingController.getReferralSummary);
+router.post('/api/marketing/apply-coupon', userauth, UserMarketingController.applyCoupon);
 router.get('/api/product/:category/:pagelink', async (req, res, next) => {
   try {
     const product = await Product.findOne({ pagelink: req.params.pagelink.trim().toLowerCase() });
@@ -215,8 +219,8 @@ router.post("/cart", Userroute.cart);
 
 
 
-router.post("/create-order", paymentController.createOrder);
-router.post("/verify-payments", paymentController.verifyPayment);
+router.post("/create-order", userauth, paymentController.createOrder);
+router.post("/verify-payments", userauth, paymentController.verifyPayment);
 router.post("/past-orders", paymentController.pastOrder);
 router.post("/return-Orders", paymentController.returnOrders);
 

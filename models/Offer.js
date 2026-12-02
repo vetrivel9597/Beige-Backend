@@ -14,7 +14,7 @@ const offerSchema = new mongoose.Schema(
         discountType: { type: String, enum: ["PERCENTAGE", "FLAT"] },
         value: Number,
         minItems: Number,
-        applicableCategories: [{ type: mongoose.Schema.Types.ObjectId, ref: "Category" }],
+        applicableCategories: [{ type: mongoose.Schema.Types.ObjectId, ref: "category" }],
         // BUNDLE offers (LookAI look kits)
         bundlePrice: Number,
         bundleProducts: [{ type: mongoose.Schema.Types.ObjectId, ref: "Product" }],

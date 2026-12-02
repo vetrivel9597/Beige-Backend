@@ -12,6 +12,8 @@ const googleClient = new OAuth2Client(
 const transporter = require("../config/transporter");
 const OTP = require("../models/Otp");
 const Token = require("../models/authToken");
+const Referral = require("../models/Referral");
+const ReferralSettings = require("../models/RefferalSetting");
 
 const generateToken = async (user) => {
     const token = jwt.sign(
@@ -150,7 +152,7 @@ exports.register = async (req, res) => {
 
 exports.verifyOTP = async (req, res) => {
     try {
-        const { name, password, email, otp, type } =
+        const { name, password, email, otp, type, referralCode } =
             req.body?.data || req.body || {};
 
         console.log('req.body', req.body)
@@ -220,6 +222,28 @@ exports.verifyOTP = async (req, res) => {
                 });
             }
 
+            const normalizedReferralCode = String(referralCode || "").trim().toUpperCase();
+            let referrer = null;
+            if (normalizedReferralCode) {
+                const referralSettings = await ReferralSettings.findOne().select("isEnabled maxReferralsPerUser").lean();
+                if (!referralSettings?.isEnabled) {
+                    return res.status(400).json({ success: false, message: "The referral program is not currently active." });
+                }
+                referrer = await User.findOne({ referralCode: normalizedReferralCode }).select("_id email");
+                if (!referrer) {
+                    return res.status(400).json({ success: false, message: "That referral code is invalid." });
+                }
+                if (referrer.email === normalizedEmail) {
+                    return res.status(400).json({ success: false, message: "You cannot use your own referral code." });
+                }
+                if (referralSettings.maxReferralsPerUser) {
+                    const referralCount = await Referral.countDocuments({ referrer: referrer._id });
+                    if (referralCount >= referralSettings.maxReferralsPerUser) {
+                        return res.status(400).json({ success: false, message: "This referral code has reached its usage limit." });
+                    }
+                }
+            }
+
 
 
             console.log(' process.env.PASSWORD_SECRET', process.env.PASSWORD_SECRET)
@@ -234,6 +258,16 @@ exports.verifyOTP = async (req, res) => {
                 email: normalizedEmail,
                 password: hashedPassword
             });
+
+            if (referrer) {
+                await Referral.create({
+                    referrer: referrer._id,
+                    referee: user._id,
+                    referralCode: normalizedReferralCode,
+                    status: "PENDING",
+                    rewardAmount: 0,
+                });
+            }
 
             await OTP.deleteOne({
                 _id: otpRecord._id
