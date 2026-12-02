@@ -486,6 +486,7 @@ const validateOfferBody = async (body) => {
     discountType: undefined,
     value: undefined,
     minItems: undefined,
+    applicableProducts: [],
     applicableCategories: [],
     bundlePrice: undefined,
     bundleProducts: [],
@@ -531,7 +532,14 @@ const validateOfferBody = async (body) => {
 
     payload.discountType = body.discountType;
     payload.value = value;
-    payload.minItems = toNumber(body.minItems) || undefined;
+    const minItems = toNumber(body.minItems);
+    if (minItems !== undefined && (Number.isNaN(minItems) || minItems < 1)) {
+      return { valid: false, message: "Minimum items must be a positive whole number" };
+    }
+    if (minItems !== undefined && !Number.isInteger(minItems)) {
+      return { valid: false, message: "Minimum items must be a positive whole number" };
+    }
+    payload.minItems = minItems || undefined;
 
     if (target === "CATEGORY") {
       const categories = await validateIds(
@@ -547,6 +555,20 @@ const validateOfferBody = async (body) => {
       }
 
       payload.applicableCategories = categories.ids;
+    }
+
+    if (target === "PRODUCTS") {
+      const products = await validateIds(
+        ProductModel,
+        parseIds(body.applicableProducts),
+        "product"
+      );
+
+      if (!products.valid) return products;
+      if (!products.ids.length) {
+        return { valid: false, message: "Select at least one product" };
+      }
+      payload.applicableProducts = products.ids;
     }
   }
 
@@ -564,6 +586,9 @@ exports.getOffers = async (req, res) => {
     }
 
     const offers = await OfferModel.find(filter)
+      .populate("applicableProducts", "productname")
+      .populate("applicableCategories", "name")
+      .populate("bundleProducts", "productname")
       .sort({ createdAt: -1 })
       .lean();
 
