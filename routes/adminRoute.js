@@ -334,8 +334,6 @@ router.put("/marketing/coupons/:id", adminAuth, CheckAdminPermission("MARKETING"
 router.delete("/marketing/coupons/:id", adminAuth, CheckAdminPermission("MARKETING", "delete"), MarketingController.deleteCoupon);
 router.patch("/marketing/coupons/:id/status", adminAuth, CheckAdminPermission("MARKETING", "edit"), MarketingController.updateCouponStatus);
 router.get("/marketing/coupons/:id/usage-report", adminAuth, CheckAdminPermission("MARKETING", "view"), MarketingController.getCouponUsageReport);
-
-// OFFERS
 router.get("/marketing/offers", adminAuth, CheckAdminPermission("MARKETING", "view"), MarketingController.getOffers);
 router.post("/marketing/offers", adminAuth, CheckAdminPermission("MARKETING", "create"), MarketingController.createOffer);
 router.put("/marketing/offers/:id", adminAuth, CheckAdminPermission("MARKETING", "edit"), MarketingController.updateOffer);
@@ -344,11 +342,12 @@ router.patch("/marketing/offers/:id/status", adminAuth, CheckAdminPermission("MA
 router.get("/marketing/abandoned-carts", adminAuth, CheckAdminPermission("MARKETING", "view"), MarketingController.getAbandonedCarts);
 router.get("/marketing/abandoned-carts/:id", adminAuth, CheckAdminPermission("MARKETING", "view"), MarketingController.getAbandonedCartById);
 router.post("/marketing/abandoned-carts/:id/reminder", adminAuth, CheckAdminPermission("MARKETING", "edit"), MarketingController.sendAbandonedCartReminder);
-
-// REFERRALS
 router.get("/marketing/referrals/settings", adminAuth, CheckAdminPermission("MARKETING", "view"), MarketingController.getReferralSettings);
 router.put("/marketing/referrals/settings", adminAuth, CheckAdminPermission("MARKETING", "edit"), MarketingController.saveReferralSettings);
 router.get("/marketing/referrals", adminAuth, CheckAdminPermission("MARKETING", "view"), MarketingController.getReferrals);
+
+
+
 
 
 

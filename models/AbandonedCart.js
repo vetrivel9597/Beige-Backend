@@ -25,7 +25,7 @@ const abandonedCartSchema = new mongoose.Schema(
             {
                 channel: { type: String, enum: ["EMAIL", "WHATSAPP"] },
                 sentAt: { type: Date, default: Date.now },
-                sentBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+                sentBy: { type: mongoose.Schema.Types.ObjectId, ref: "Admin" },
             },
         ],
         recoveredAt: Date,

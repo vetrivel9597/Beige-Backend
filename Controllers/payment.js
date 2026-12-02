@@ -21,6 +21,9 @@ const JsBarcode = require('jsbarcode');
 const { default: mongoose } = require('mongoose');
 const Delivery = require("../models/Delivery")
 const Return = require("../models/ReturnModel");
+const Coupon = require("../models/Coupon");
+const CouponUsage = require("../models/CouponUsage");
+const { getCheckoutQuote } = require("../services/checkoutQuote");
 
 const RETURN_WINDOW_DAYS = 7;
 
@@ -433,40 +436,54 @@ exports.verify = async (req, res) => {
 
 exports.createOrder = async (req, res) => {
 	try {
-		const { amount, userId } = req.body.data || {};
+		const userId = res.locals.user_id;
+		const body = req.body?.data || req.body || {};
+		const user = await User.findById(userId).select("username email mobile");
+		if (!user) return res.status(404).json({ status: false, message: "User not found." });
 
-		if (
-			amount === undefined ||
-			amount === null ||
-			!Number.isFinite(Number(amount)) ||
-			Number(amount) <= 0
-		) {
-			return res.status(400).json({
-				success: false,
-				message: "Valid amount is required",
-			});
+		const suppliedAddress = body.deliveryAddress || body.delivery_Address || {};
+		const deliveryAddress = {
+			name: String(suppliedAddress.name || user.username || "").trim(),
+			mobile: String(suppliedAddress.mobile || user.mobile || "").trim(),
+			email: user.email,
+			address: String(suppliedAddress.address || "").trim(),
+		};
+		if (!deliveryAddress.name || !deliveryAddress.mobile || !deliveryAddress.address) {
+			return res.status(400).json({ status: false, message: "Enter your name, mobile number and delivery address before checkout." });
 		}
 
-		if (!userId || !mongoose.Types.ObjectId.isValid(userId)) {
-			return res.status(400).json({
-				success: false,
-				message: "Valid user ID is required",
-			});
-		}
-
-		const User = mongoose.model("User");
-
-		const user = await User.findById(userId);
-
-		if (!user) {
-			return res.status(404).json({
-				success: false,
-				message: "User not found",
-			});
-		}
-
-		const orderAmount = Number(Number(amount).toFixed(2));
+		const quote = await getCheckoutQuote(userId);
+		const orderAmount = quote.totalAmount;
 		const amountInPaise = Math.round(orderAmount * 100);
+		const orderProducts = quote.lines.map(({ product, quantity, unitPrice }) => ({
+			productid: product._id,
+			category: product.category || "",
+			productname: product.productname || "Product",
+			productimages: product.productimages || [],
+			productdetails: [{
+				price: Number(product.price || 0),
+				gstPrice: Number(product.gst_price || 0),
+				size: product.size || "",
+				shade: product.shade || "",
+				quantity,
+				discount_price: unitPrice,
+				total: Number((unitPrice * quantity).toFixed(2)),
+			}],
+		}));
+		const checkoutSnapshot = {
+			product: orderProducts,
+			delivery_Address: deliveryAddress,
+			subtotal: quote.subtotal,
+			shippingCharge: quote.shippingCharge,
+			gstPercentage: 0,
+			taxAmount: 0,
+			totalDiscount: quote.discountAmount,
+			couponDiscount: quote.coupon?.type === "PERCENTAGE" ? quote.couponDiscount : 0,
+			couponDiscountAmount: quote.discountAmount,
+			promoCode: quote.promoCode,
+			couponId: quote.coupon?._id || null,
+			couponType: quote.coupon?.type || quote.couponDiscountType,
+		};
 
 		const invoiceId = `INV-${Date.now()}`;
 
@@ -487,6 +504,7 @@ exports.createOrder = async (req, res) => {
 			amount: orderAmount,
 			currency: "INR",
 			status: "PENDING",
+			responseData: { checkout: checkoutSnapshot },
 		});
 
 		return res.status(201).json({
@@ -500,15 +518,23 @@ exports.createOrder = async (req, res) => {
 				receipt: razorpayOrder.receipt,
 				invoiceId,
 				paymentDetailId: paymentDetails._id,
+				checkout: {
+					subtotal: quote.subtotal,
+					shippingCharge: quote.shippingCharge,
+					effectiveShippingCharge: quote.effectiveShippingCharge,
+					discountAmount: quote.discountAmount,
+					totalAmount: quote.totalAmount,
+					coupon: quote.coupon ? { code: quote.coupon.code, type: quote.coupon.type } : null,
+				},
 			},
 		});
 
 	} catch (error) {
 		console.error("Create Order Error:", error);
 
-		return res.status(500).json({
-			success: false,
-			message: "Unable to create payment order",
+		return res.status(error.status || 500).json({
+			status: false,
+			message: error.message || "Unable to create payment order",
 		});
 	}
 };
@@ -563,6 +589,7 @@ exports.verifyPayment = async (req, res) => {
 
 		const existingPayment = await PaymentDetail.findOne({
 			orderId: razorpay_order_id,
+			userId: res.locals.user_id,
 		});
 
 		if (!existingPayment) {
@@ -571,6 +598,7 @@ exports.verifyPayment = async (req, res) => {
 				message: "Payment record not found",
 			});
 		}
+		const checkoutData = existingPayment.responseData?.checkout || orderData;
 
 
 
@@ -705,9 +733,9 @@ exports.verifyPayment = async (req, res) => {
 
 			paymentDetailId: existingPayment._id,
 
-			product: orderData.product,
+			product: checkoutData.product,
 
-			delivery_Address: orderData.delivery_Address,
+			delivery_Address: checkoutData.delivery_Address,
 
 			productStatus: "Confirmed",
 
@@ -717,23 +745,22 @@ exports.verifyPayment = async (req, res) => {
 
 			paymentMethod: payment.method || "RAZORPAY",
 
-			shippingCharge: Number(orderData.shippingCharge) || 0,
+			shippingCharge: Number(checkoutData.shippingCharge) || 0,
 
-			gstPercentage: Number(orderData.gstPercentage) || 0,
+			gstPercentage: Number(checkoutData.gstPercentage) || 0,
 
-			totalDiscount: Number(orderData.totalDiscount) || 0,
+			totalDiscount: Number(checkoutData.totalDiscount) || 0,
 
 			amount: Number(existingPayment.amount),
 
-			barcode:
-				orderData.barcode || `BC-${razorpay_order_id}`,
+			barcode: `BC-${razorpay_order_id}`,
 
-			couponDiscount: Number(orderData.couponDiscount) || 0,
+			couponDiscount: Number(checkoutData.couponDiscount) || 0,
 
 			couponDiscountAmount:
-				Number(orderData.couponDiscountAmount) || 0,
+				Number(checkoutData.couponDiscountAmount) || 0,
 
-			promoCode: orderData.promoCode || "",
+			promoCode: checkoutData.promoCode || "",
 
 			orderdate: new Date(),
 
@@ -743,9 +770,9 @@ exports.verifyPayment = async (req, res) => {
 
 			source: "WEBSITE",
 
-			subtotal: Number(orderData.subtotal) || 0,
+			subtotal: Number(checkoutData.subtotal) || 0,
 
-			taxAmount: Number(orderData.taxAmount) || 0,
+			taxAmount: Number(checkoutData.taxAmount) || 0,
 
 			statusHistory: [
 				{
@@ -756,6 +783,21 @@ exports.verifyPayment = async (req, res) => {
 				},
 			],
 		});
+
+		if (checkoutData.couponId) {
+			try {
+				await CouponUsage.create({
+					couponId: checkoutData.couponId,
+					userId: res.locals.user_id,
+					orderId: newOrder._id,
+					orderNumber: invoiceId,
+					discountAmount: Number(checkoutData.couponDiscountAmount) || 0,
+				});
+				await Coupon.findByIdAndUpdate(checkoutData.couponId, { $inc: { usedCount: 1 } });
+			} catch (couponUsageError) {
+				console.error("COUPON USAGE RECORD ERROR:", couponUsageError);
+			}
+		}
 
 
 
@@ -793,6 +835,10 @@ exports.verifyPayment = async (req, res) => {
 		existingPayment.barcode = newOrder.barcode;
 
 		await existingPayment.save();
+		await Cart.updateOne(
+			{ userid: res.locals.user_id },
+			{ $set: { product: [], promoCode: "", CouponDiscount: 0 } }
+		);
 
 
 
