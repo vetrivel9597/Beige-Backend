@@ -53,7 +53,6 @@ async function getCheckoutQuote(userId, requestedCode) {
     coupon = await Coupon.findOne({ code });
     if (!coupon) {
       if (requestedCode !== undefined) throw quoteError("Coupon code is invalid.");
-      // Existing influencer coupons store a percentage in the legacy cart fields.
       couponDiscount = Math.min(100, Math.max(0, Number(cart.CouponDiscount || 0)));
       discountAmount = Number((subtotal * couponDiscount / 100).toFixed(2));
       couponDiscountType = couponDiscount ? "PERCENTAGE" : "";

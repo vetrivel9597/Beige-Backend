@@ -11,13 +11,35 @@ const offerSchema = new mongoose.Schema(
             required: true,
         },
         // AUTOMATIC offers
-        discountType: { type: String, enum: ["PERCENTAGE", "FLAT"] },
-        value: Number,
-        minItems: Number,
-        applicableCategories: [{ type: mongoose.Schema.Types.ObjectId, ref: "category" }],
+        discountType: {
+            type: String,
+            enum: ["PERCENTAGE", "FLAT"],
+            required: function () { return this.offerType === "AUTOMATIC"; },
+        },
+        value: {
+            type: Number,
+            min: 0,
+            required: function () { return this.offerType === "AUTOMATIC"; },
+        },
+        minItems: { type: Number, min: 1 },
+        applicableProducts: {
+            type: [{ type: mongoose.Schema.Types.ObjectId, ref: "Product" }],
+            default: [],
+        },
+        applicableCategories: {
+            type: [{ type: mongoose.Schema.Types.ObjectId, ref: "category" }],
+            default: [],
+        },
         // BUNDLE offers (LookAI look kits)
-        bundlePrice: Number,
-        bundleProducts: [{ type: mongoose.Schema.Types.ObjectId, ref: "Product" }],
+        bundlePrice: {
+            type: Number,
+            min: 0,
+            required: function () { return this.offerType === "BUNDLE"; },
+        },
+        bundleProducts: {
+            type: [{ type: mongoose.Schema.Types.ObjectId, ref: "Product" }],
+            default: [],
+        },
         validFrom: { type: Date, required: true },
         validTo: { type: Date, required: true },
         isActive: { type: Boolean, default: true },
