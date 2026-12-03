@@ -23,7 +23,8 @@ const Delivery = require("../models/Delivery")
 const Return = require("../models/ReturnModel");
 const Coupon = require("../models/Coupon");
 const CouponUsage = require("../models/CouponUsage");
-const { getCheckoutQuote } = require("../services/checkoutQuote");
+//const { getCheckoutQuote } = require("../services/checkoutQuote");
+const { getCheckoutQuote } = require("../utils/checkoutQuote"); // adjust path
 
 const RETURN_WINDOW_DAYS = 7;
 
@@ -425,119 +426,227 @@ exports.verify = async (req, res) => {
 
 
 
-
-
-
-
-
-
-
-
-
 exports.createOrder = async (req, res) => {
-	try {
-		const userId = res.locals.user_id;
-		const body = req.body?.data || req.body || {};
-		const user = await User.findById(userId).select("username email mobile");
-		if (!user) return res.status(404).json({ status: false, message: "User not found." });
+  try {
+    const userId = res.locals.user_id;
+    const body = req.body?.data || req.body || {};
+    const user = await User.findById(userId).select("username email mobile");
+    if (!user) return res.status(404).json({ status: false, message: "User not found." });
 
-		const suppliedAddress = body.deliveryAddress || body.delivery_Address || {};
-		const deliveryAddress = {
-			name: String(suppliedAddress.name || user.username || "").trim(),
-			mobile: String(suppliedAddress.mobile || user.mobile || "").trim(),
-			email: user.email,
-			address: String(suppliedAddress.address || "").trim(),
-		};
-		if (!deliveryAddress.name || !deliveryAddress.mobile || !deliveryAddress.address) {
-			return res.status(400).json({ status: false, message: "Enter your name, mobile number and delivery address before checkout." });
-		}
+    const suppliedAddress = body.deliveryAddress || body.delivery_Address || {};
+    const deliveryAddress = {
+      name: String(suppliedAddress.name || user.username || "").trim(),
+      mobile: String(suppliedAddress.mobile || user.mobile || "").trim(),
+      email: user.email,
+      address: String(suppliedAddress.address || "").trim(),
+    };
+    if (!deliveryAddress.name || !deliveryAddress.mobile || !deliveryAddress.address) {
+      return res.status(400).json({
+        status: false,
+        message: "Enter your name, mobile number and delivery address before checkout.",
+      });
+    }
 
-		const quote = await getCheckoutQuote(userId);
-		const orderAmount = quote.totalAmount;
-		const amountInPaise = Math.round(orderAmount * 100);
-		const orderProducts = quote.lines.map(({ product, quantity, unitPrice }) => ({
-			productid: product._id,
-			category: product.category || "",
-			productname: product.productname || "Product",
-			productimages: product.productimages || [],
-			productdetails: [{
-				price: Number(product.price || 0),
-				gstPrice: Number(product.gst_price || 0),
-				size: product.size || "",
-				shade: product.shade || "",
-				quantity,
-				discount_price: unitPrice,
-				total: Number((unitPrice * quantity).toFixed(2)),
-			}],
-		}));
-		const checkoutSnapshot = {
-			product: orderProducts,
-			delivery_Address: deliveryAddress,
-			subtotal: quote.subtotal,
-			shippingCharge: quote.shippingCharge,
-			gstPercentage: 0,
-			taxAmount: 0,
-			totalDiscount: quote.discountAmount,
-			couponDiscount: quote.coupon?.type === "PERCENTAGE" ? quote.couponDiscount : 0,
-			couponDiscountAmount: quote.discountAmount,
-			promoCode: quote.promoCode,
-			couponId: quote.coupon?._id || null,
-			couponType: quote.coupon?.type || quote.couponDiscountType,
-		};
+    // Server decides every price (offers + coupon + shipping)
+    const quote = await getCheckoutQuote(userId);
+    const orderAmount = quote.totalAmount;
+    const amountInPaise = Math.round(orderAmount * 100);
 
-		const invoiceId = `INV-${Date.now()}`;
+    if (amountInPaise < 100) {
+      return res.status(400).json({ status: false, message: "Order amount is too low to process." });
+    }
 
-		const razorpayOrder = await razorpay.orders.create({
-			amount: amountInPaise,
-			currency: "INR",
-			receipt: `receipt_${Date.now()}`,
-			notes: {
-				userId: String(userId),
-				invoiceId,
-			},
-		});
+    const orderProducts = quote.lines.map(({ product, quantity, unitPrice, pricing }) => ({
+      productid: product._id,
+      category: product.category || "",
+      productname: product.productname || "Product",
+      productimages: product.productimages || [],
+      productdetails: [{
+        price: Number(product.sellingPrice || product.price || 0),
+        gstPrice: Number(product.gst_price || 0),
+        size: product.size || "",
+        shade: product.shade || "",
+        quantity,
+        discount_price: unitPrice,
+        offerName: pricing?.offerName || "",
+        offerDiscount: Number(pricing?.totalDiscount || 0),
+        total: Number((unitPrice * quantity).toFixed(2)),
+      }],
+    }));
 
-		const paymentDetails = await PaymentDetail.create({
-			userId,
-			orderId: razorpayOrder.id,
-			invoiceId,
-			amount: orderAmount,
-			currency: "INR",
-			status: "PENDING",
-			responseData: { checkout: checkoutSnapshot },
-		});
+    const checkoutSnapshot = {
+      product: orderProducts,
+      delivery_Address: deliveryAddress,
+      subtotal: quote.subtotal,
+      offerDiscount: quote.offerDiscount,
+      shippingCharge: quote.effectiveShippingCharge,
+      gstPercentage: 0,
+      taxAmount: 0,
+      totalDiscount: quote.offerDiscount + quote.discountAmount,
+      couponDiscount: quote.coupon?.type === "PERCENTAGE" ? quote.couponDiscount : 0,
+      couponDiscountAmount: quote.discountAmount,
+      promoCode: quote.promoCode,
+      couponId: quote.coupon?._id || null,
+      couponType: quote.coupon?.type || quote.couponDiscountType,
+      totalAmount: quote.totalAmount,
+    };
 
-		return res.status(201).json({
-			success: true,
-			message: "Payment order created successfully",
+    const invoiceId = `INV-${Date.now()}`;
 
-			data: {
-				razorpayOrderId: razorpayOrder.id,
-				amount: razorpayOrder.amount,
-				currency: razorpayOrder.currency,
-				receipt: razorpayOrder.receipt,
-				invoiceId,
-				paymentDetailId: paymentDetails._id,
-				checkout: {
-					subtotal: quote.subtotal,
-					shippingCharge: quote.shippingCharge,
-					effectiveShippingCharge: quote.effectiveShippingCharge,
-					discountAmount: quote.discountAmount,
-					totalAmount: quote.totalAmount,
-					coupon: quote.coupon ? { code: quote.coupon.code, type: quote.coupon.type } : null,
-				},
-			},
-		});
+    const razorpayOrder = await razorpay.orders.create({
+      amount: amountInPaise,
+      currency: "INR",
+      receipt: `receipt_${Date.now()}`,
+      notes: { userId: String(userId), invoiceId },
+    });
 
-	} catch (error) {
-		console.error("Create Order Error:", error);
+    const paymentDetails = await PaymentDetail.create({
+      userId,
+      orderId: razorpayOrder.id,
+      invoiceId,
+      amount: orderAmount,
+      currency: "INR",
+      status: "PENDING",
+      responseData: { checkout: checkoutSnapshot },
+    });
 
-		return res.status(error.status || 500).json({
-			status: false,
-			message: error.message || "Unable to create payment order",
-		});
-	}
+    return res.status(201).json({
+      success: true,
+      message: "Payment order created successfully",
+      data: {
+        razorpayOrderId: razorpayOrder.id,
+        amount: razorpayOrder.amount,
+        currency: razorpayOrder.currency,
+        receipt: razorpayOrder.receipt,
+        invoiceId,
+        paymentDetailId: paymentDetails._id,
+        checkout: {
+          subtotal: quote.subtotal,
+          originalSubtotal: quote.originalSubtotal,
+          offerDiscount: quote.offerDiscount,
+          shippingCharge: quote.shippingCharge,
+          effectiveShippingCharge: quote.effectiveShippingCharge,
+          discountAmount: quote.discountAmount,
+          totalAmount: quote.totalAmount,
+          coupon: quote.coupon ? { code: quote.coupon.code, type: quote.coupon.type } : null,
+        },
+      },
+    });
+  } catch (error) {
+    console.error("Create Order Error:", error);
+    return res.status(error.status || 500).json({
+      status: false,
+      message: error.message || "Unable to create payment order",
+    });
+  }
 };
+
+
+
+// exports.createOrder = async (req, res) => {
+// 	try {
+// 		const userId = res.locals.user_id;
+// 		const body = req.body?.data || req.body || {};
+// 		const user = await User.findById(userId).select("username email mobile");
+// 		if (!user) return res.status(404).json({ status: false, message: "User not found." });
+
+// 		const suppliedAddress = body.deliveryAddress || body.delivery_Address || {};
+// 		const deliveryAddress = {
+// 			name: String(suppliedAddress.name || user.username || "").trim(),
+// 			mobile: String(suppliedAddress.mobile || user.mobile || "").trim(),
+// 			email: user.email,
+// 			address: String(suppliedAddress.address || "").trim(),
+// 		};
+// 		if (!deliveryAddress.name || !deliveryAddress.mobile || !deliveryAddress.address) {
+// 			return res.status(400).json({ status: false, message: "Enter your name, mobile number and delivery address before checkout." });
+// 		}
+
+// 		const quote = await getCheckoutQuote(userId);
+// 		const orderAmount = quote.totalAmount;
+// 		const amountInPaise = Math.round(orderAmount * 100);
+// 		const orderProducts = quote.lines.map(({ product, quantity, unitPrice }) => ({
+// 			productid: product._id,
+// 			category: product.category || "",
+// 			productname: product.productname || "Product",
+// 			productimages: product.productimages || [],
+// 			productdetails: [{
+// 				price: Number(product.price || 0),
+// 				gstPrice: Number(product.gst_price || 0),
+// 				size: product.size || "",
+// 				shade: product.shade || "",
+// 				quantity,
+// 				discount_price: unitPrice,
+// 				total: Number((unitPrice * quantity).toFixed(2)),
+// 			}],
+// 		}));
+// 		const checkoutSnapshot = {
+// 			product: orderProducts,
+// 			delivery_Address: deliveryAddress,
+// 			subtotal: quote.subtotal,
+// 			shippingCharge: quote.shippingCharge,
+// 			gstPercentage: 0,
+// 			taxAmount: 0,
+// 			totalDiscount: quote.discountAmount,
+// 			couponDiscount: quote.coupon?.type === "PERCENTAGE" ? quote.couponDiscount : 0,
+// 			couponDiscountAmount: quote.discountAmount,
+// 			promoCode: quote.promoCode,
+// 			couponId: quote.coupon?._id || null,
+// 			couponType: quote.coupon?.type || quote.couponDiscountType,
+// 		};
+
+// 		const invoiceId = `INV-${Date.now()}`;
+
+// 		const razorpayOrder = await razorpay.orders.create({
+// 			amount: amountInPaise,
+// 			currency: "INR",
+// 			receipt: `receipt_${Date.now()}`,
+// 			notes: {
+// 				userId: String(userId),
+// 				invoiceId,
+// 			},
+// 		});
+
+// 		const paymentDetails = await PaymentDetail.create({
+// 			userId,
+// 			orderId: razorpayOrder.id,
+// 			invoiceId,
+// 			amount: orderAmount,
+// 			currency: "INR",
+// 			status: "PENDING",
+// 			responseData: { checkout: checkoutSnapshot },
+// 		});
+
+// 		return res.status(201).json({
+// 			success: true,
+// 			message: "Payment order created successfully",
+
+// 			data: {
+// 				razorpayOrderId: razorpayOrder.id,
+// 				amount: razorpayOrder.amount,
+// 				currency: razorpayOrder.currency,
+// 				receipt: razorpayOrder.receipt,
+// 				invoiceId,
+// 				paymentDetailId: paymentDetails._id,
+// 				checkout: {
+// 					subtotal: quote.subtotal,
+// 					shippingCharge: quote.shippingCharge,
+// 					effectiveShippingCharge: quote.effectiveShippingCharge,
+// 					discountAmount: quote.discountAmount,
+// 					totalAmount: quote.totalAmount,
+// 					coupon: quote.coupon ? { code: quote.coupon.code, type: quote.coupon.type } : null,
+// 				},
+// 			},
+// 		});
+
+// 	} catch (error) {
+// 		console.error("Create Order Error:", error);
+
+// 		return res.status(error.status || 500).json({
+// 			status: false,
+// 			message: error.message || "Unable to create payment order",
+// 		});
+// 	}
+// };
 
 
 

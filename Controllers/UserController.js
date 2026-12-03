@@ -8,7 +8,7 @@ const multer = require("multer");
 const Influencer = require("../models/Influencer")
 const Usercart = require("../models/usercart")
 const UserWishList = require("../models/whislist")
-
+const Offer = require("../models/Offer");
 const path = require('path');
 // const fs = require('node:fs');
 const nodemailer = require("nodemailer");
@@ -1635,24 +1635,488 @@ const deletecart = async (req, res) => {
 
 
 
-const prodcutcategory = async (req, res) => {
-  // console.log("prodcutcategory");
-  const Metadata = await page.findOne({ pagelink: "products" })
+// const prodcutcategory = async (req, res) => {
+//   // console.log("prodcutcategory");
+//   const Metadata = await page.findOne({ pagelink: "products" })
 
+//   try {
+//     const categories = await categoryModule.find({})
+//     // console.log("category===",categories);
+//     const filteredCategories = categories.map(category => ({
+//       ...category._doc,  // Extract the document fields
+//       subCategories: category.subCategories.filter(subCat => subCat.status === 1)
+//     }));
+//     const products = await Product.find({ productStatus: 1 });
+//     res.json({ status: true, category: filteredCategories, products, pagedata: Metadata || [] });
+//   } catch (error) {
+//     console.error('Error:', error);
+//     res.status(500).json({ status: false, message: "Internal Server Error" });
+//   }
+// }
+
+
+
+
+// const calcDiscount = (price, offer) => {
+//   const base = Math.max(0, Number(price) || 0);
+//   const value = Math.max(0, Number(offer.value) || 0);
+
+//   let discount =
+//     offer.discountType === "PERCENTAGE" ? (base * value) / 100
+//       : offer.discountType === "FLAT" ? value
+//         : 0;
+
+//   if (offer.maxDiscount != null && Number.isFinite(Number(offer.maxDiscount))) {
+//     discount = Math.min(discount, Number(offer.maxDiscount));
+//   }
+//   discount = Math.min(base, Math.round(discount));
+//   return { discountAmount: discount, offerPrice: Math.round(base - discount) };
+// };
+
+// const prodcutcategory = async (req, res) => {
+//   try {
+//     const Metadata = await page.findOne({ pagelink: "products" });
+
+//     const categories = await categoryModule.find({});
+//     const filteredCategories = categories.map((category) => ({
+//       ...category._doc,
+//       subCategories: category.subCategories.filter((subCat) => subCat.status === 1),
+//     }));
+
+
+//     const products = await Product.find({ productStatus: 1 }).lean();
+
+//     const now = new Date();
+//     const offers = await Offer.find({
+//       isActive: true,
+//       offerType: "AUTOMATIC",
+//       validFrom: { $lte: now },
+//       validTo: { $gte: now },
+//     }).lean();
+
+//     const productsWithOffers = products.map((product) => {
+//       const productId = String(product._id);
+//       const categoryId = String(product.categoryId || "");
+//       const price = Number(product.sellingPrice || product.price) || 0;
+
+//       const best = offers
+//         .filter((offer) => {
+//           if (offer.target === "PRODUCTS") {
+//             return (offer.applicableProducts || []).some((id) => String(id) === productId);
+//           }
+//           if (offer.target === "CATEGORY" || offer.target === "CATEGORIES") {
+//             return (offer.applicableCategories || []).some((id) => String(id) === categoryId);
+//           }
+//           return false;
+//         })
+//         .map((offer) => ({ offer, ...calcDiscount(price, offer) }))
+//         .filter((d) => d.discountAmount > 0)
+//         .sort((a, b) => b.discountAmount - a.discountAmount)[0];
+
+//       if (!best) {
+//         return { ...product, offer: "no" };
+//       }
+
+//       const { offer, discountAmount, offerPrice } = best;
+//       return {
+//         ...product,
+//         offer: "yes",
+//         offerId: offer._id,
+//         offerName: offer.name,
+//         offerType: offer.offerType,       // AUTOMATIC
+//         offerTarget: offer.target,        // PRODUCTS or CATEGORY
+//         discountType: offer.discountType, // PERCENTAGE or FLAT
+//         offerValue: offer.value,          // 10 means 10% or ₹10
+//         minItems: offer.minItems || 1,
+//         offerValidTo: offer.validTo,
+//         discountAmount,                   // amount subtracted per unit
+//         offerPrice,                       // price after the offer
+//       };
+//     });
+
+//     res.json({
+//       status: true,
+//       category: filteredCategories,
+//       products: productsWithOffers,
+//       pagedata: Metadata || [],
+//     });
+//   } catch (error) {
+//     console.error("Error:", error);
+//     res.status(500).json({ status: false, message: "Internal Server Error" });
+//   }
+// };
+
+
+
+
+// Adjust the paths to your project
+
+// Discount for one unit at a given price
+const calcDiscount = (price, offer) => {
+  const base = Math.max(0, Number(price) || 0);
+  const value = Math.max(0, Number(offer.value) || 0);
+
+  let discount =
+    offer.discountType === "PERCENTAGE" ? (base * value) / 100
+      : offer.discountType === "FLAT" ? value
+        : 0;
+
+  if (offer.maxDiscount != null && Number.isFinite(Number(offer.maxDiscount))) {
+    discount = Math.min(discount, Number(offer.maxDiscount));
+  }
+
+  discount = Math.min(base, Math.round(discount));
+  return { discountAmount: discount, offerPrice: Math.round(base - discount) };
+};
+
+const prodcutcategory = async (req, res) => {
   try {
-    const categories = await categoryModule.find({})
-    // console.log("category===",categories);
-    const filteredCategories = categories.map(category => ({
-      ...category._doc,  // Extract the document fields
-      subCategories: category.subCategories.filter(subCat => subCat.status === 1)
+    const Metadata = await page.findOne({ pagelink: "products" });
+
+    const categories = await categoryModule.find({});
+    const filteredCategories = categories.map((category) => ({
+      ...category._doc,
+      subCategories: category.subCategories.filter((subCat) => subCat.status === 1),
     }));
-    const products = await Product.find({ productStatus: 1 });
-    res.json({ status: true, category: filteredCategories, products, pagedata: Metadata || [] });
+
+    const products = await Product.find({ productStatus: 1 }).lean();
+
+    // Live automatic offers only (one query for all products)
+    const now = new Date();
+    const offers = await Offer.find({
+      isActive: true,
+      offerType: "AUTOMATIC",
+      validFrom: { $lte: now },
+      validTo: { $gte: now },
+    }).lean();
+
+    const productsWithOffers = products.map((product) => {
+      const productId = String(product._id);
+      const categoryId = String(product.categoryId || "");
+      const price = Number(product.sellingPrice || product.price) || 0;
+
+      // Option A: only ONE offer applies (no stacking).
+      // Biggest discount wins. On a tie, a product-specific offer
+      // beats a category offer.
+      const best = offers
+        .filter((offer) => {
+          if (offer.target === "PRODUCTS") {
+            return (offer.applicableProducts || []).some(
+              (id) => String(id) === productId
+            );
+          }
+          if (offer.target === "CATEGORY" || offer.target === "CATEGORIES") {
+            return (offer.applicableCategories || []).some(
+              (id) => String(id) === categoryId
+            );
+          }
+          return false;
+        })
+        .map((offer) => ({ offer, ...calcDiscount(price, offer) }))
+        .filter((d) => d.discountAmount > 0)
+        .sort(
+          (a, b) =>
+            b.discountAmount - a.discountAmount ||
+            (b.offer.target === "PRODUCTS") - (a.offer.target === "PRODUCTS")
+        )[0];
+
+      if (!best) {
+        return { ...product, offer: "no" };
+      }
+
+      const { offer, discountAmount, offerPrice } = best;
+      return {
+        ...product,
+        offer: "yes",
+        offerId: offer._id,
+        offerName: offer.name,
+        offerType: offer.offerType,        // AUTOMATIC
+        offerTarget: offer.target,         // PRODUCTS or CATEGORY
+        discountType: offer.discountType,  // PERCENTAGE or FLAT
+        offerValue: offer.value,           // 10 means 10% or ₹10
+        minItems: offer.minItems || 1,
+        offerValidTo: offer.validTo,
+        discountAmount,                    // amount subtracted per unit
+        offerPrice,                        // price after the offer
+      };
+    });
+
+    res.json({
+      status: true,
+      category: filteredCategories,
+      products: productsWithOffers,
+      pagedata: Metadata || [],
+    });
   } catch (error) {
-    console.error('Error:', error);
+    console.error("Error:", error);
     res.status(500).json({ status: false, message: "Internal Server Error" });
   }
-}
+};
+
+
+
+
+// const getProductOffer = async (req, res) => {
+//   try {
+//     const { productId  } = req.body.data
+
+//     console.log("productId-------------" , productId)
+
+//     if (!productId || !mongoose.Types.ObjectId.isValid(productId)) {
+//       return res.status(400).json({ status: false, message: "Valid productId is required" });
+//     }
+
+//     const product = await Product.findOne({ _id: productId, productStatus: 1 }).lean();
+//     if (!product) {
+//       return res.status(404).json({ status: false, message: "Product not found" });
+//     }
+
+//     const quantity = Math.max(1, parseInt(req.query.quantity, 10) || 1);
+//     const price = Number(product.sellingPrice || product.price) || 0;
+//     const productIdStr = String(product._id);
+//     const categoryIdStr = String(product.categoryId || "");
+
+//     // Live automatic offers only
+//     const now = new Date();
+//     const offers = await Offer.find({
+//       isActive: true,
+//       offerType: "AUTOMATIC",
+//       validFrom: { $lte: now },
+//       validTo: { $gte: now },
+//     }).lean();
+
+//     // Discount for one unit
+//     const calcDiscount = (offer) => {
+//       const value = Math.max(0, Number(offer.value) || 0);
+//       let discount =
+//         offer.discountType === "PERCENTAGE" ? (price * value) / 100
+//           : offer.discountType === "FLAT" ? value
+//             : 0;
+
+//       if (offer.maxDiscount != null && Number.isFinite(Number(offer.maxDiscount))) {
+//         discount = Math.min(discount, Number(offer.maxDiscount));
+//       }
+//       discount = Math.min(price, Math.round(discount));
+//       return { discountAmount: discount, offerPrice: Math.round(price - discount) };
+//     };
+
+//     // One offer wins: biggest discount; on a tie, a product offer beats a category offer
+//     const best = offers
+//       .filter((offer) => quantity >= (Number(offer.minItems) || 1))
+//       .filter((offer) => {
+//         if (offer.target === "PRODUCTS") {
+//           return (offer.applicableProducts || []).some((id) => String(id) === productIdStr);
+//         }
+//         if (offer.target === "CATEGORY" || offer.target === "CATEGORIES") {
+//           return (offer.applicableCategories || []).some((id) => String(id) === categoryIdStr);
+//         }
+//         return false;
+//       })
+//       .map((offer) => ({ offer, ...calcDiscount(offer) }))
+//       .filter((d) => d.discountAmount > 0)
+//       .sort(
+//         (a, b) =>
+//           b.discountAmount - a.discountAmount ||
+//           (b.offer.target === "PRODUCTS") - (a.offer.target === "PRODUCTS")
+//       )[0];
+
+//     const base = {
+//       productId: productIdStr,
+//       productName: product.productname,
+//       price,
+//       quantity,
+//     };
+
+//     if (!best) {
+//       return res.json({
+//         status: true,
+//         data: {
+//           ...base,
+//           offer: "no",
+//           discountAmount: 0,
+//           offerPrice: price,
+//           lineTotal: price * quantity,
+//         },
+//       });
+//     }
+
+//     const { offer, discountAmount, offerPrice } = best;
+
+//     return res.json({
+//       status: true,
+//       data: {
+//         ...base,
+//         offer: "yes",
+//         offerId: offer._id,
+//         offerName: offer.name,
+//         offerDescription: offer.description,
+//         offerType: offer.offerType,
+//         offerTarget: offer.target,          // PRODUCTS or CATEGORY
+//         discountType: offer.discountType,   // PERCENTAGE or FLAT
+//         offerValue: offer.value,
+//         minItems: offer.minItems || 1,
+//         maxDiscount: offer.maxDiscount ?? null,
+//         offerValidFrom: offer.validFrom,
+//         offerValidTo: offer.validTo,
+//         discountAmount,                     // per unit
+//         offerPrice,                         // per unit, after the offer
+//         totalDiscount: discountAmount * quantity,
+//         lineTotal: offerPrice * quantity,
+//       },
+//     });
+//   } catch (error) {
+//     console.error("getProductOffer error:", error);
+//     res.status(500).json({ status: false, message: "Internal Server Error" });
+//   }
+// };
+
+
+
+
+
+const getProductOffer = async (req, res) => {
+  try {
+    // Works for body { data: { productId, quantity } }, body { productId, quantity },
+    // or ?productId=&quantity=
+    const input = req.body?.data || req.body || {};
+    const productId = input.productId || req.query.productId || req.params?.id;
+    const quantity = Math.max(
+      1,
+      parseInt(input.quantity ?? req.query.quantity, 10) || 1
+    );
+
+    if (!productId || !mongoose.Types.ObjectId.isValid(productId)) {
+      return res
+        .status(400)
+        .json({ status: false, message: "Valid productId is required" });
+    }
+
+    const product = await Product.findOne({
+      _id: productId,
+      productStatus: 1,
+    }).lean();
+
+    if (!product) {
+      return res
+        .status(404)
+        .json({ status: false, message: "Product not found" });
+    }
+
+    // Price always comes from the database, never from the client
+    const price = Number(product.sellingPrice || product.price) || 0;
+    const productIdStr = String(product._id);
+    const categoryIdStr = String(product.categoryId || "");
+
+    // Live automatic offers only
+    const now = new Date();
+    const offers = await Offer.find({
+      isActive: true,
+      offerType: "AUTOMATIC",
+      validFrom: { $lte: now },
+      validTo: { $gte: now },
+    }).lean();
+
+    // Discount for one unit
+    const calcDiscount = (offer) => {
+      const value = Math.max(0, Number(offer.value) || 0);
+      let discount =
+        offer.discountType === "PERCENTAGE"
+          ? (price * value) / 100
+          : offer.discountType === "FLAT"
+            ? value
+            : 0;
+
+      if (
+        offer.maxDiscount != null &&
+        Number.isFinite(Number(offer.maxDiscount))
+      ) {
+        discount = Math.min(discount, Number(offer.maxDiscount));
+      }
+
+      discount = Math.min(price, Math.round(discount));
+      return {
+        discountAmount: discount,
+        offerPrice: Math.round(price - discount),
+      };
+    };
+
+    // One offer wins: biggest discount; on a tie, a product offer beats a category offer
+    const best = offers
+      .filter((offer) => quantity >= (Number(offer.minItems) || 1))
+      .filter((offer) => {
+        if (offer.target === "PRODUCTS") {
+          return (offer.applicableProducts || []).some(
+            (id) => String(id) === productIdStr
+          );
+        }
+        if (offer.target === "CATEGORY" || offer.target === "CATEGORIES") {
+          return (offer.applicableCategories || []).some(
+            (id) => String(id) === categoryIdStr
+          );
+        }
+        return false;
+      })
+      .map((offer) => ({ offer, ...calcDiscount(offer) }))
+      .filter((d) => d.discountAmount > 0)
+      .sort(
+        (a, b) =>
+          b.discountAmount - a.discountAmount ||
+          (b.offer.target === "PRODUCTS") - (a.offer.target === "PRODUCTS")
+      )[0];
+
+    const base = {
+      productId: productIdStr,
+      productName: product.productname,
+      price,
+      quantity,
+    };
+
+    if (!best) {
+      return res.json({
+        status: true,
+        data: {
+          ...base,
+          offer: "no",
+          discountAmount: 0,
+          offerPrice: price,
+          totalDiscount: 0,
+          lineTotal: price * quantity,
+        },
+      });
+    }
+
+    const { offer, discountAmount, offerPrice } = best;
+
+    return res.json({
+      status: true,
+      data: {
+        ...base,
+        offer: "yes",
+        offerId: offer._id,
+        offerName: offer.name,
+        offerDescription: offer.description,
+        offerType: offer.offerType,
+        offerTarget: offer.target,
+        discountType: offer.discountType,
+        offerValue: offer.value,
+        minItems: offer.minItems || 1,
+        maxDiscount: offer.maxDiscount ?? null,
+        offerValidFrom: offer.validFrom,
+        offerValidTo: offer.validTo,
+        discountAmount,                          // per unit
+        offerPrice,                              // per unit, after the offer
+        totalDiscount: discountAmount * quantity,
+        lineTotal: offerPrice * quantity,
+      },
+    });
+  } catch (error) {
+    console.error("getProductOffer error:", error);
+    res.status(500).json({ status: false, message: "Internal Server Error" });
+  }
+};
+
+
+
 const subcategorydetails = async (req, res) => {
 
   const id = req.query.id;
@@ -2751,7 +3215,7 @@ const cart = async (req, res) => {
   try {
     const { userid, productid, quantity, type } = req.body.data;
 
-  
+
     if (!userid) {
 
       console.log('id not enough userid')
@@ -2760,6 +3224,7 @@ const cart = async (req, res) => {
         message: "User ID is required"
       });
     }
+
 
     if (type === "get") {
       const getCart = await Usercart.findOne({ userid })
@@ -2773,9 +3238,106 @@ const cart = async (req, res) => {
         });
       }
 
+      const now = new Date();
+      const offers = await Offer.find({
+        isActive: true,
+        offerType: "AUTOMATIC",
+        validFrom: { $lte: now },
+        validTo: { $gte: now },
+      }).lean();
+
+
+      const priceLine = (product, qty) => {
+        const price = Number(product.sellingPrice || product.price) || 0;
+        const productIdStr = String(product._id);
+        const categoryIdStr = String(product.categoryId || "");
+
+        const calc = (offer) => {
+          const value = Math.max(0, Number(offer.value) || 0);
+          let discount =
+            offer.discountType === "PERCENTAGE" ? (price * value) / 100
+              : offer.discountType === "FLAT" ? value
+                : 0;
+          if (offer.maxDiscount != null && Number.isFinite(Number(offer.maxDiscount))) {
+            discount = Math.min(discount, Number(offer.maxDiscount));
+          }
+          discount = Math.min(price, Math.round(discount));
+          return { discountAmount: discount, offerPrice: Math.round(price - discount) };
+        };
+
+        const best = offers
+          .filter((o) => qty >= (Number(o.minItems) || 1))
+          .filter((o) => {
+            if (o.target === "PRODUCTS")
+              return (o.applicableProducts || []).some((id) => String(id) === productIdStr);
+            if (o.target === "CATEGORY" || o.target === "CATEGORIES")
+              return (o.applicableCategories || []).some((id) => String(id) === categoryIdStr);
+            return false;
+          })
+          .map((o) => ({ offer: o, ...calc(o) }))
+          .filter((d) => d.discountAmount > 0)
+          .sort(
+            (a, b) =>
+              b.discountAmount - a.discountAmount ||
+              (b.offer.target === "PRODUCTS") - (a.offer.target === "PRODUCTS")
+          )[0];
+
+        if (!best) {
+          return {
+            offer: "no",
+            price,
+            quantity: qty,
+            discountAmount: 0,
+            offerPrice: price,
+            totalDiscount: 0,
+            originalTotal: price * qty,
+            lineTotal: price * qty,
+          };
+        }
+
+        return {
+          offer: "yes",
+          offerId: best.offer._id,
+          offerName: best.offer.name,
+          offerTarget: best.offer.target,
+          discountType: best.offer.discountType,
+          offerValue: best.offer.value,
+          minItems: best.offer.minItems || 1,
+          offerValidTo: best.offer.validTo,
+          price,
+          quantity: qty,
+          discountAmount: best.discountAmount,
+          offerPrice: best.offerPrice,
+          totalDiscount: best.discountAmount * qty,
+          originalTotal: price * qty,
+          lineTotal: best.offerPrice * qty,
+        };
+      };
+
+      const cartObj = getCart.toObject();
+
+      let subtotal = 0;
+      let totalDiscount = 0;
+      let finalAmount = 0;
+
+      cartObj.product = cartObj.product.map((item) => {
+        const productDoc = item.productid;
+        if (!productDoc || !productDoc._id) return item;
+
+        const qty = Math.max(1, Number(item.quantity) || 1);
+        const pricing = priceLine(productDoc, qty);
+
+        subtotal += pricing.originalTotal;
+        totalDiscount += pricing.totalDiscount;
+        finalAmount += pricing.lineTotal;
+
+        return { ...item, pricing };
+      });
+
       return res.status(200).json({
         status: true,
-        data: getCart,
+        data: cartObj,
+        summary: { subtotal, totalDiscount, finalAmount },
         message: "Your cart fetched successfully"
       });
     }
@@ -2841,6 +3403,28 @@ const cart = async (req, res) => {
         status: true,
         data: existCart,
         message: "Product added to cart successfully"
+      });
+    }
+
+
+    if (type === "update") {
+      const q = Number(quantity);
+      if (!productid || !Number.isInteger(q) || q < 1) {
+        return res.status(400).json({ status: false, message: "Valid productid and quantity required" });
+      }
+      const existCart = await Usercart.findOne({ userid });
+      const line = existCart?.product.find((i) => String(i.productid) === String(productid));
+      if (!line) return res.status(404).json({ status: false, message: "Product not in cart" });
+
+      line.quantity = String(q);
+      await existCart.save();
+
+      const priced = await priceCart(userid);
+      return res.status(200).json({
+        status: true,
+        data: priced.cart,
+        summary: priced.summary,
+        message: "Cart updated successfully",
       });
     }
 
@@ -3043,6 +3627,7 @@ module.exports = {
   searchItem,
   deletecart,
   prodcutcategory,
+  getProductOffer,
   subcategorydetails,
   getCategories,
   getProducts,
