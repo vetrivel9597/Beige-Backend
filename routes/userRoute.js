@@ -130,7 +130,6 @@ router.get('/faq', async (req, res, next) => {
   catch (error) { next(error); }
 });
 router.get('/offers', Userroute.offerPage);
-router.get('/products', Userroute.prodcutcategory);
 router.get('/profile', userauth, Userroute.getProfile);
 router.get('/my-orders', userauth, Userroute.getuserorders);
 router.get('/my-address', userauth, Userroute.getAddresses);
@@ -202,7 +201,8 @@ router.post('/edit-sitemap', require('../Middleware/adminAuth'), Userroute.editt
 router.post('/delete-sitemap', require('../Middleware/adminAuth'), Userroute.deletesitemap)
 
 
-
+router.post("/product-offer", Userroute.getProductOffer);
+router.get('/products', Userroute.prodcutcategory);
 
 
 router.post("/login", AuthController.login);
