@@ -16,7 +16,7 @@ exports.getRewards = async (_req, res) => {
         .sort({ validTo: 1 })
         .lean(),
       Offer.find({ isActive: true, validFrom: { $lte: now }, validTo: { $gte: now } })
-        .select("name description offerType target discountType value minItems applicableProducts applicableCategories bundlePrice bundleProducts validFrom validTo")
+        .select("name description offerType target discountType value minItems maxDiscount applicableProducts applicableCategories bundlePrice bundleProducts validFrom validTo")
         .populate("applicableProducts", "productname")
         .populate("applicableCategories", "name categoryname")
         .populate("bundleProducts", "productname")

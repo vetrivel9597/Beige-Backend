@@ -21,6 +21,7 @@ const offerSchema = new mongoose.Schema(
             min: 0,
             required: function () { return this.offerType === "AUTOMATIC"; },
         },
+        maxDiscount: { type: Number, min: 0 },
         minItems: { type: Number, min: 1 },
         applicableProducts: {
             type: [{ type: mongoose.Schema.Types.ObjectId, ref: "Product" }],
