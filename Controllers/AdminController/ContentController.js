@@ -935,6 +935,7 @@ exports.createStaticPage = async (req, res) => {
         const {
             title,
             slug,
+            pageType,
             content,
             seoTitle,
             seoDescription,
@@ -973,6 +974,7 @@ exports.createStaticPage = async (req, res) => {
         const page = await StaticPageModel.create({
             title: title.trim(),
             slug: pageSlug,
+            pageType: pageType || "",
             content,
             seoTitle: seoTitle || "",
             seoDescription: seoDescription || "",
@@ -1030,6 +1032,7 @@ exports.updateStaticPage = async (req, res) => {
 
         const fields = [
             "title",
+            "pageType",
             "content",
             "seoTitle",
             "seoDescription",

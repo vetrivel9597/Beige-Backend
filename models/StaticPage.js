@@ -13,6 +13,10 @@ const StaticPageSchema = new mongoose.Schema({
         lowercase: true,
         trim: true
     },
+    pageType: {
+        type: String,
+        default: ""
+    },
     content: {
         type: String,
         required: true
