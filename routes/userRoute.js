@@ -16,6 +16,10 @@ const AuthController = require("../Controllers/AuthController.js");
 const aiAnalysisController = require("../Controllers/AIAnalysisController.js")
 const ReviewController = require("../Controllers/ReviewController.js");
 const UserMarketingController = require("../Controllers/UserMarketingController.js");
+const LandingPage = require("../models/LandingPage");
+const CmsBanner = require("../models/Banner");
+const CmsBlog = require("../models/Blog");
+const CmsStaticPage = require("../models/StaticPage");
 require('../config/environment');
 
 
@@ -61,6 +65,70 @@ const aiMediaUpload = (req, res, next) => {
   });
 };
 
+
+// Public, read-only views of content managed in the admin CMS.
+router.get('/api/cms/home', async (req, res, next) => {
+  try {
+    const page = await LandingPage.findOne({ pageKey: 'HOME' }).lean();
+    const sections = (page?.sections || [])
+      .filter((section) => section.enabled !== false)
+      .sort((left, right) => (left.displayOrder || 0) - (right.displayOrder || 0));
+    res.json({ status: true, configured: Boolean(page), sections });
+  } catch (error) { next(error); }
+});
+
+router.get('/api/cms/banners', async (req, res, next) => {
+  try {
+    const now = new Date();
+    const banners = await CmsBanner.find({
+      status: 'ACTIVE',
+      $and: [
+        { $or: [{ startDate: null }, { startDate: { $exists: false } }, { startDate: { $lte: now } }] },
+        { $or: [{ endDate: null }, { endDate: { $exists: false } }, { endDate: { $gte: now } }] }
+      ]
+    }).sort({ displayOrder: 1, createdAt: -1 }).lean();
+    res.json({ status: true, banners });
+  } catch (error) { next(error); }
+});
+
+router.get('/api/cms/blogs', async (req, res, next) => {
+  try {
+    const now = new Date();
+    const blogs = await CmsBlog.find({
+      $or: [{ status: 'PUBLISHED' }, { status: 'SCHEDULED', publishAt: { $lte: now } }]
+    })
+      .sort({ publishedAt: -1, createdAt: -1 }).lean();
+    res.json({ status: true, blogs });
+  } catch (error) { next(error); }
+});
+
+router.get('/api/cms/blogs/:slug', async (req, res, next) => {
+  try {
+    const now = new Date();
+    const blog = await CmsBlog.findOne({
+      slug: req.params.slug,
+      $or: [{ status: 'PUBLISHED' }, { status: 'SCHEDULED', publishAt: { $lte: now } }]
+    }).lean();
+    if (!blog) return res.status(404).json({ status: false, message: 'Article not found' });
+    res.json({ status: true, blog });
+  } catch (error) { next(error); }
+});
+
+router.get('/api/cms/pages', async (req, res, next) => {
+  try {
+    const pages = await CmsStaticPage.find({ status: 'PUBLISHED' })
+      .select('title slug pageType').sort({ title: 1 }).lean();
+    res.json({ status: true, pages });
+  } catch (error) { next(error); }
+});
+
+router.get('/api/cms/pages/:slug', async (req, res, next) => {
+  try {
+    const page = await CmsStaticPage.findOne({ slug: req.params.slug, status: 'PUBLISHED' }).lean();
+    if (!page) return res.status(404).json({ status: false, message: 'Page not found' });
+    res.json({ status: true, page });
+  } catch (error) { next(error); }
+});
 
 router.get('/api/blogs', async (req, res, next) => {
   try { res.json({ status: true, blogs: await blogModule.find().sort({ createdAt: -1 }) }); }
