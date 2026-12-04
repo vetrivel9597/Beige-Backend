@@ -1,20 +1,49 @@
-const mongoose = require('mongoose');
+const mongoose = require("mongoose");
 
 const BannerSchema = new mongoose.Schema({
-    categoryName: {
+    title: {
         type: String,
+        required: true,
+        trim: true
     },
-    categoryId: {
-        type: mongoose.Schema.Types.ObjectId,
-        ref: 'categories',
-    },
-    categoryImage: {
+    desktopImage: {
         type: String,
+        required: true
     },
-    createdAt: {
+    mobileImage: {
+        type: String,
+        default: ""
+    },
+    link: {
+        type: String,
+        default: ""
+    },
+    startDate: {
         type: Date,
-        default: Date.now
+        default: null
+    },
+    endDate: {
+        type: Date,
+        default: null
+    },
+    displayOrder: {
+        type: Number,
+        default: 0
+    },
+    status: {
+        type: String,
+        enum: ["ACTIVE", "INACTIVE"],
+        default: "ACTIVE"
+    },
+    createdBy: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "Admin",
+        default: null
     }
-});
+}, { timestamps: true });
 
-module.exports = mongoose.model("Banner", BannerSchema);
+BannerSchema.index({ displayOrder: 1, createdAt: -1 });
+
+module.exports =
+    mongoose.models.Banner ||
+    mongoose.model("Banner", BannerSchema);

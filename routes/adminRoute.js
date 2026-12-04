@@ -3,7 +3,12 @@ const router = express.Router()
 const adminControllers = require('../Controllers/adminController');
 const adminAuth = require('../Middleware/adminAuth');
 const requireAdminRole = require('../Middleware/adminRole');
-const { uploads } = require("../cloudinary/storage");
+//const { uploads } = require("../cloudinary/storage");
+//const uploads = require("../middleware/uploads");
+const {
+    uploads,
+    cmsUploads
+} = require("../cloudinary/storage");
 
 
 
@@ -35,8 +40,7 @@ const CustomerController = require("../Controllers/AdminController/CustomerContr
 const ReviewController = require("../Controllers/AdminController/ReviewController");
 const MarketingController = require("../Controllers/AdminController/MarketingController");
 const CheckAdminPermission = require("../Middleware/CheckAdminPermission");
-
-
+const ContentController = require("../Controllers/AdminController/ContentController");
 
 
 
@@ -348,6 +352,156 @@ router.get("/marketing/referrals", adminAuth, CheckAdminPermission("MARKETING", 
 
 
 
+
+
+// ======================================
+// LANDING PAGE BUILDER
+// ======================================
+
+router.get(
+    "/landing-page",
+    AuthAdmin,
+    ContentController.getLandingPage
+);
+
+router.put(
+    "/landing-page",
+    AuthAdmin,
+    ContentController.updateLandingPage
+);
+
+
+// ======================================
+// BANNERS
+// ======================================
+
+router.get(
+    "/get-banners",
+    AuthAdmin,
+    ContentController.getBanners
+);
+
+router.post(
+    "/create-banner",
+    AuthAdmin,
+    cmsUploads.fields([
+        { name: "desktopImage", maxCount: 1 },
+        { name: "mobileImage", maxCount: 1 }
+    ]),
+    ContentController.createBanner
+);
+
+router.put(
+    "/update-banner/:id",
+    AuthAdmin,
+    cmsUploads.fields([
+        { name: "desktopImage", maxCount: 1 },
+        { name: "mobileImage", maxCount: 1 }
+    ]),
+    ContentController.updateBanner
+);
+
+router.delete(
+    "/delete-banner/:id",
+    AuthAdmin,
+    ContentController.deleteBanner
+);
+
+
+// ======================================
+// BLOG
+// ======================================
+
+router.get(
+    "/get-blogs",
+    AuthAdmin,
+    ContentController.getBlogs
+);
+
+router.get(
+    "/get-blog/:id",
+    AuthAdmin,
+    ContentController.getSingleBlog
+);
+
+router.post(
+    "/create-blog",
+    AuthAdmin,
+    cmsUploads.single("coverImage"),
+    ContentController.createBlog
+);
+
+router.put(
+    "/update-blog/:id",
+    AuthAdmin,
+    cmsUploads.single("coverImage"),
+    ContentController.updateBlog
+);
+
+router.delete(
+    "/delete-blog/:id",
+    AuthAdmin,
+    ContentController.deleteBlog
+);
+
+
+// ======================================
+// STATIC PAGES
+// ======================================
+
+router.get(
+    "/get-pages",
+    AuthAdmin,
+    ContentController.getStaticPages
+);
+
+router.get(
+    "/get-page/:id",
+    AuthAdmin,
+    ContentController.getSingleStaticPage
+);
+
+router.post(
+    "/create-page",
+    AuthAdmin,
+    ContentController.createStaticPage
+);
+
+router.put(
+    "/update-page/:id",
+    AuthAdmin,
+    ContentController.updateStaticPage
+);
+
+router.delete(
+    "/delete-page/:id",
+    AuthAdmin,
+    ContentController.deleteStaticPage
+);
+
+
+// ======================================
+// MEDIA LIBRARY
+// ======================================
+
+router.get(
+    "/get-media",
+    AuthAdmin,
+    ContentController.getMedia
+);
+
+router.post(
+    "/upload-media",
+    AuthAdmin,
+    cmsUploads.single("image"),
+    ContentController.uploadMedia
+);
+
+router.delete(
+    "/delete-media/:id",
+    AuthAdmin,
+    ContentController.deleteMedia
+);
 
 
 
