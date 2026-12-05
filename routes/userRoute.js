@@ -151,7 +151,7 @@ router.get('/api/catalog', async (req, res, next) => {
   try {
     const [categories, products] = await Promise.all([
       categoryModule.find({}),
-      Product.find({ productStatus: 1 })
+      Product.find({ productStatus: 1 }).select("-costPrice")
     ]);
     res.json({ status: true, categories, products });
   } catch (error) { next(error); }
@@ -171,7 +171,7 @@ router.get('/api/marketing/referral', userauth, UserMarketingController.getRefer
 router.post('/api/marketing/apply-coupon', userauth, UserMarketingController.applyCoupon);
 router.get('/api/product/:category/:pagelink', async (req, res, next) => {
   try {
-    const product = await Product.findOne({ pagelink: req.params.pagelink.trim().toLowerCase(), productStatus: 1 });
+    const product = await Product.findOne({ pagelink: req.params.pagelink.trim().toLowerCase(), productStatus: 1 }).select("-costPrice");
     if (!product) return res.status(404).json({ status: false, message: 'Product not found' });
     res.json({ status: true, product });
   } catch (error) { next(error); }

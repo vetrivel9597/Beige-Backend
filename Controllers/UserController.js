@@ -1,3 +1,4 @@
+const { getCatalogMetadata } = require("../services/catalogMetadata");
 const { priceCart } = require("../utils/cartPricing");
 const mongoose = require('mongoose');
 require('../config/environment');
@@ -1784,7 +1785,8 @@ const prodcutcategory = async (req, res) => {
       subCategories: category.subCategories.filter((subCat) => subCat.status === 1),
     }));
 
-    const products = await Product.find({ productStatus: 1 }).lean();
+    const activeProducts = await Product.find({ productStatus: 1 }).select("-costPrice").lean();
+    const products = await getCatalogMetadata(activeProducts);
 
     // Live automatic offers only (one query for all products)
     const now = new Date();
@@ -2286,7 +2288,7 @@ const getProducts = async (req, res) => {
       return res.status(400).json({ status: false, message: "Invalid Subcategory ID" });
     }
 
-    const products = await Product.find({ subCategoryId: sub_CategoriesId });
+    const products = await Product.find({ subCategoryId: sub_CategoriesId, productStatus: 1 }).select("-costPrice");
     // console.log("products--+++", products);
 
     res.json({ status: true, data: products });
