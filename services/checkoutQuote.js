@@ -2,6 +2,7 @@ const Coupon = require("../models/Coupon");
 const CouponUsage = require("../models/CouponUsage");
 const UserCart = require("../models/usercart");
 const Orders = require("../models/Orders");
+const { getLiveOffers, priceLine, productPrice } = require("../utils/cartPricing");
 const SiteSetting = require("../models/siteSetting");
 
 const FREE_SHIPPING_THRESHOLD = 1499;
@@ -9,7 +10,7 @@ const FREE_SHIPPING_THRESHOLD = 1499;
 const quoteError = (message, status = 400) => Object.assign(new Error(message), { status });
 
 const eligibleLine = (line, coupon) => {
-  const product = line.productid;
+  const { product } = line;
   const productIds = (coupon.applicableProducts || []).map(String);
   const categoryIds = (coupon.applicableCategories || []).map(String);
   if (productIds.length && !productIds.includes(String(product?._id))) return false;
@@ -21,8 +22,10 @@ async function getCheckoutQuote(userId, requestedCode) {
   const cart = await UserCart.findOne({ userid: userId }).populate("product.productid");
   if (!cart?.product?.length) throw quoteError("Your cart is empty.");
 
+  const offers = await getLiveOffers();
   const lines = [];
   let subtotal = 0;
+  let originalSubtotal = 0;
   for (const item of cart.product) {
     const product = item.productid;
     const quantity = Number(item.quantity);
@@ -32,12 +35,15 @@ async function getCheckoutQuote(userId, requestedCode) {
     if (quantity > Number(product.quantity || 0)) {
       throw quoteError(`${product.productname} does not have enough stock.`, 409);
     }
-    const unitPrice = Number(product.discount_price || product.final_price || product.price || 0);
-    if (!Number.isFinite(unitPrice) || unitPrice < 0) throw quoteError("A cart item has an invalid price.", 409);
-    subtotal += unitPrice * quantity;
-    lines.push({ item, product, quantity, unitPrice });
+    const price = productPrice(product);
+    if (!Number.isFinite(price) || price < 0) throw quoteError("A cart item has an invalid price.", 409);
+    const pricing = priceLine(product, quantity, offers);
+    subtotal += pricing.lineTotal;
+    originalSubtotal += pricing.originalTotal;
+    lines.push({ item, product, quantity, unitPrice: pricing.offerPrice, pricing });
   }
   subtotal = Number(subtotal.toFixed(2));
+  originalSubtotal = Number(originalSubtotal.toFixed(2));
 
   const setting = await SiteSetting.findOne({}).select("ShippingCharge").lean();
   const configuredShipping = Number(setting?.ShippingCharge || 0);
@@ -112,6 +118,8 @@ async function getCheckoutQuote(userId, requestedCode) {
     cart,
     lines,
     subtotal,
+    originalSubtotal,
+    offerDiscount: Number((originalSubtotal - subtotal).toFixed(2)),
     shippingCharge: Number(shippingCharge.toFixed(2)),
     effectiveShippingCharge: Number(Math.max(0, shippingCharge - (coupon?.type === "FREE_SHIPPING" ? discountAmount : 0)).toFixed(2)),
     originalShippingCharge: shippingCharge,

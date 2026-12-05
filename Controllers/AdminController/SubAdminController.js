@@ -1,7 +1,9 @@
+const bcrypt = require("bcryptjs");
+const { randomBytes } = require("node:crypto");
 const mongoose = require("mongoose");
 const AdminModel = require("../../models/adminModule");
 
-const MODULES = [
+const MODULES = exports.MODULES = [
   "DASHBOARD",
   "PRODUCT",
   "CATEGORY",
@@ -110,100 +112,69 @@ exports.getAdminById = async (req, res) => {
   }
 };
 
+function readStaffDetails(body) {
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  const { status, permissions } = body;
+  if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw Object.assign(new Error("A name and valid email are required"), { status: 400 });
+  }
+  if (!["ACTIVE", "INACTIVE"].includes(status) || !Array.isArray(permissions)) {
+    throw Object.assign(new Error("Select a valid status and permissions"), { status: 400 });
+  }
+
+  const seen = new Set();
+  const grants = permissions.map((permission) => {
+    const module = permission?.module;
+    if (!MODULES.includes(module) || seen.has(module)) {
+      throw Object.assign(new Error("Each permission must use a distinct, valid module"), { status: 400 });
+    }
+    seen.add(module);
+    const { create, edit, delete: remove, export: download } = permission;
+    return {
+      module,
+      view: [permission.view, create, edit, remove, download].includes(true),
+      create: create === true,
+      edit: edit === true,
+      delete: remove === true,
+      export: download === true,
+    };
+  }).filter((permission) => permission.view);
+  if (!grants.length) {
+    throw Object.assign(new Error("Select at least one module permission"), { status: 400 });
+  }
+  return { name, email, status, permissions: grants };
+}
+
+exports.createAdmin = async (req, res, next) => {
+  try {
+    const details = readStaffDetails(req.body);
+    const admin = await AdminModel.create({
+      ...details,
+      role: "SUB_ADMIN",
+      createdBy: req.admin._id,
+      password: await bcrypt.hash(randomBytes(32).toString("hex"), 12),
+    });
+    return res.status(201).json({
+      status: true,
+      message: "Sub-admin created. They can set a password using Forgot Password.",
+      data: { id: admin.id },
+    });
+  } catch (error) {
+    if (error.code === 11000) {
+      return res.status(409).json({ status: false, message: "Email address already exists" });
+    }
+    return next(error);
+  }
+};
+
 exports.updateAdmin = async (req, res) => {
   try {
     const { id } = req.params;
-    const { name, email, status, permissions } = req.body;
-
     if (!isValidId(id)) {
-      return res.status(400).json({
-        status: false,
-        message: "Invalid sub-admin ID",
-      });
+      return res.status(400).json({ status: false, message: "Invalid sub-admin ID" });
     }
-
-    if (!name || !name.trim()) {
-      return res.status(400).json({
-        status: false,
-        message: "Name is required",
-      });
-    }
-
-    if (!email || !email.trim()) {
-      return res.status(400).json({
-        status: false,
-        message: "Email is required",
-      });
-    }
-
-    const normalizedEmail = email.trim().toLowerCase();
-
-    const validEmail =
-      /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail);
-
-    if (!validEmail) {
-      return res.status(400).json({
-        status: false,
-        message: "Enter a valid email address",
-      });
-    }
-
-    if (!["ACTIVE", "INACTIVE"].includes(status)) {
-      return res.status(400).json({
-        status: false,
-        message: "Invalid account status",
-      });
-    }
-
-    if (!Array.isArray(permissions)) {
-      return res.status(400).json({
-        status: false,
-        message: "Permissions must be an array",
-      });
-    }
-
-    const selectedPermissions = [];
-    const seenModules = new Set();
-
-    for (const permission of permissions) {
-      const module = permission?.module;
-
-      if (!MODULES.includes(module)) {
-        return res.status(400).json({
-          status: false,
-          message: `Invalid module: ${module || "Unknown"}`,
-        });
-      }
-
-      if (seenModules.has(module)) {
-        return res.status(400).json({
-          status: false,
-          message: `Duplicate module permission: ${module}`,
-        });
-      }
-
-      seenModules.add(module);
-
-      const edit = Boolean(permission.edit);
-      const view = Boolean(permission.view) || edit;
-
-      if (!view && !edit) {
-        continue;
-      }
-
-      selectedPermissions.push({
-        module,
-        view,
-        edit,
-      });
-    }
-
-    if (selectedPermissions.length === 0) {
-      return res.status(400).json({
-        status: false,
-        message: "Please select at least one module permission",
-      });
-    }
+    const details = readStaffDetails(req.body);
 
     const admin = await AdminModel.findOne({
       _id: id,
@@ -218,7 +189,7 @@ exports.updateAdmin = async (req, res) => {
     }
 
     const duplicateEmail = await AdminModel.findOne({
-      email: normalizedEmail,
+      email: details.email,
       _id: { $ne: id },
       isDeleted: { $ne: true },
     });
@@ -230,39 +201,8 @@ exports.updateAdmin = async (req, res) => {
       });
     }
 
-    // Preserve existing permission fields not editable in this form.
-    const existingPermissions = Array.isArray(admin.permissions)
-      ? admin.permissions
-      : [];
-
-    const existingPermissionMap = new Map(
-      existingPermissions.map((permission) => [
-        permission.module,
-        permission.toObject
-          ? permission.toObject()
-          : { ...permission },
-      ])
-    );
-
-    admin.permissions = selectedPermissions.map((permission) => {
-      const existing = existingPermissionMap.get(permission.module) || {};
-
-      return {
-        ...existing,
-        module: permission.module,
-        view: permission.view,
-        edit: permission.edit,
-      };
-    });
-
-    admin.name = name.trim();
-    admin.email = normalizedEmail;
-    admin.status = status;
-
-    // Invalidate existing sessions when the account is deactivated.
-    if (status === "INACTIVE") {
-      admin.sessionVersion = (admin.sessionVersion || 0) + 1;
-    }
+    admin.set(details);
+    admin.sessionVersion += 1;
 
     await admin.save();
 
@@ -285,7 +225,7 @@ exports.updateAdmin = async (req, res) => {
       });
     }
 
-    if (error.name === "ValidationError") {
+    if (error.status === 400 || error.name === "ValidationError") {
       return res.status(400).json({
         status: false,
         message: error.message,

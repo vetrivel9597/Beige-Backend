@@ -17,7 +17,7 @@ const adminAuth = async (req, res, next) => {
 
     const admin = await AdminModel.findById(decoded.adminId);
 
-    if (!admin) {
+    if (!admin || admin.isDeleted) {
       return res.status(401).json({
         status: false,
         message: "Admin not found",
@@ -35,6 +35,8 @@ const adminAuth = async (req, res, next) => {
     }
 
     req.admin = admin;
+    res.locals.admin = admin;
+    res.locals.admin_id = admin._id;
     next();
 
   } catch (error) {

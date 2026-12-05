@@ -108,6 +108,7 @@ exports.applyCoupon = async (req, res) => {
       data: {
         coupon: quote.coupon ? { code: quote.coupon.code, type: quote.coupon.type, value: quote.coupon.value } : null,
         subtotal: quote.subtotal,
+        offerDiscount: quote.offerDiscount,
         shippingCharge: quote.shippingCharge,
         effectiveShippingCharge: quote.effectiveShippingCharge,
         discountAmount: quote.discountAmount,

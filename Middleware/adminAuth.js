@@ -22,11 +22,10 @@ async function verifyToken(req, res, next) {
       if (!adminId) {
         return res.status(401).json({ status: false, message: 'Invalid admin session.' });
       }
-      const admin = await adminCollection.findById(adminId).select('_id email name role status sessionVersion permissions');
-      if (!admin || admin.status !== 'ACTIVE' || (decoded.sessionVersion !== undefined && admin.sessionVersion !== decoded.sessionVersion)) {
+      const admin = await adminCollection.findById(adminId).select('_id email name role status sessionVersion permissions isDeleted');
+      if (!admin || admin.isDeleted || admin.status !== 'ACTIVE' || (decoded.sessionVersion !== undefined && admin.sessionVersion !== decoded.sessionVersion)) {
         return res.status(401).json({ status: false, message: 'Admin session has expired. Please login again.' });
       }
-      if (!admin.role) admin.role = 'super_admin';
       res.locals.admin_id = admin._id;
       res.locals.admin = admin;
       req.admin = admin;
@@ -44,13 +43,11 @@ async function verifyToken(req, res, next) {
 
     const decoded = jwt.verify(token, process.env.JWT_ADMIN_SECRET);
     if (!decoded.id) return res.status(401).json({ status: false, message: 'Invalid admin token.' });
-    const admin = await adminCollection.findById(decoded.id).select('_id email name role status sessionVersion permissions');
-    if (!admin) {
+    const admin = await adminCollection.findById(decoded.id).select('_id email name role status sessionVersion permissions isDeleted');
+    if (!admin || admin.isDeleted || admin.status !== 'ACTIVE') {
       return res.status(401).json({ status: false, message: 'Admin session has expired.' });
     }
     res.locals.admin_id = admin._id;
-    // Legacy admin accounts predate the role field and retain full access.
-    if (!admin.role) admin.role = 'super_admin';
     res.locals.admin = admin;
     return next();
   } catch (error) {

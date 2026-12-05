@@ -1,3 +1,4 @@
+const { MODULES } = require("./SubAdminController");
 const AdminModel = require("../../models/adminModule");
 
 exports.sidebarModules = async (req, res) => {
@@ -14,10 +15,7 @@ exports.sidebarModules = async (req, res) => {
     let modules = [];
 
     if (admin.role === "SUPER_ADMIN") {
-      modules = [
-        "DASHBOARD",
-        ...(admin.availableModules || [])
-      ];
+      modules = MODULES;
     } else {
       const permissions = Array.isArray(admin.permissions)
         ? admin.permissions
@@ -46,7 +44,8 @@ exports.sidebarModules = async (req, res) => {
       message: "Sidebar modules fetched successfully",
       data: {
         role: admin.role,
-        modules
+        modules,
+        permissions: admin.permissions || [],
       }
     });
 

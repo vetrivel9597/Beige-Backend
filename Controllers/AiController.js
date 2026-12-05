@@ -2,6 +2,7 @@ require("../config/environment");
 
 const multer = require("multer");
 const sharp = require("sharp");
+const ProductAiTags = require("../models/ProductAiTags");
 const Product = require("../models/Product");
 const AIAnalysis = require("../models/AIAnalysis");
 const {
@@ -11,9 +12,9 @@ const {
 } = require("../utils/aiMedia");
 
 
-const OLLAMA_URL = "http://localhost:11434/api/chat";
-const OLLAMA_GENERATE_URL = "http://localhost:11434/api/generate";
-const AI_MODEL = "qwen3-vl:2b-instruct";
+const ollamaBase = (process.env.OLLAMA_URL || "http://localhost:11434").replace(/\/+$/, "");
+const OLLAMA_URL = `${ollamaBase}/api/chat`;
+const AI_MODEL = process.env.OLLAMA_MODEL || "qwen3-vl:2b-instruct";
 const OLLAMA_TIMEOUT_MS = 300000;
 
 
@@ -64,11 +65,23 @@ const callOllama = async ({ system, prompt, images, temperature, maxTokens }) =>
   return data.message?.content;
 };
 
-fetch(OLLAMA_GENERATE_URL, {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ model: AI_MODEL, keep_alive: "30m" }),
-}).catch(() => { });
+async function saveAnalysis(req, mode, result) {
+  if (req.body.saveResult !== "true") return undefined;
+  try {
+    const scan = await AIAnalysis.create({
+      userId: req.authUserId,
+      mode,
+      [mode === "skin" ? "analysis" : "makeup"]: result,
+      recommendedProducts: result.recommendedProducts || [],
+      consentedAt: new Date(),
+      customerOptedIn: true,
+    });
+    return String(scan._id);
+  } catch (error) {
+    console.error("Unable to save AI result:", error.message);
+    return null;
+  }
+}
 
 let ollamaBusy = Promise.resolve();
 const runExclusive = (fn) => {
@@ -368,7 +381,22 @@ const SkinAnalyze = async (req, res) => {
       });
     }
 
+    const pregnancy = answers.find((item) => item.question === "Are you pregnant or breastfeeding?")?.answer;
+    const sensitivity = answers.find((item) => item.question === "How often do products cause stinging or irritation?")?.answer;
+    const tags = await ProductAiTags.find({
+      productType: "SKIN_CARE",
+      includeInAIRecommendations: true,
+      "skinTypes.0": { $exists: true },
+      "concerns.0": { $exists: true },
+    }).select("productId contraindications").lean();
+    const eligibleIds = tags.filter(({ contraindications = [] }) => {
+      const rules = contraindications.join(" ").toLowerCase().replace(/[_-]/g, " ");
+      if (pregnancy !== "No" && /pregnan|retinoid/.test(rules)) return false;
+      return sensitivity === "Rarely" || !/sensitive/.test(rules);
+    }).map(({ productId }) => productId);
+
     const products = await Product.find({
+      _id: { $in: eligibleIds },
       productStatus: 1,
       quantity: { $gt: 0 },
     })
@@ -377,13 +405,6 @@ const SkinAnalyze = async (req, res) => {
       )
       .limit(20)
       .lean();
-
-    if (!products.length) {
-      return res.status(404).json({
-        success: false,
-        message: "No available products found.",
-      });
-    }
 
     const productCatalog = products.map((product) => ({
       productId: String(product._id),
@@ -396,7 +417,7 @@ const SkinAnalyze = async (req, res) => {
 
     const visionImages = await getVisionImages(req.file);
 
-    const selectedImages = visionImages.slice(0, 1);
+    const selectedImages = visionImages.slice(0, 3);
 
     if (!selectedImages.length) {
       return res.status(400).json({
@@ -428,7 +449,7 @@ const SkinAnalyze = async (req, res) => {
     );
 
     const mediaDescription = isVideoFile(req.file)
-      ? "The uploaded video is represented by up to two sampled frames. Analyze the visible appearance across those frames."
+      ? "The uploaded video is represented by up to three sampled frames. Analyze the visible appearance across those frames."
       : "Analyze the uploaded image.";
 
     const prompt = `
@@ -552,7 +573,7 @@ Return valid JSON only in this structure:
     try {
       aiResult = JSON.parse(aiContent);
     } catch (error) {
-      console.error("Invalid Ollama JSON:", aiContent);
+      console.error("Ollama returned invalid JSON.");
       throw new Error("Ollama returned invalid JSON.");
     }
 
@@ -576,19 +597,15 @@ Return valid JSON only in this structure:
       }))
     );
 
-    return res.status(200).json({
-      success: true,
-      message: "Skin and hair analysis completed successfully.",
-      data: {
-        skinAnalysis,
-        hairAnalysis,
-        recommendations,
-        recommendedProducts,
-        disclaimer:
-          aiResult.disclaimer ||
-          "This is an AI-generated cosmetic assessment, not a medical diagnosis.",
-      },
-    });
+    const data = {
+      skinAnalysis,
+      hairAnalysis,
+      recommendations,
+      recommendedProducts,
+      disclaimer: "This is an AI-generated cosmetic assessment. Consult a dermatologist for severe or persistent concerns.",
+    };
+    const savedAnalysisId = await saveAnalysis(req, "skin", data);
+    return res.json({ success: true, data, savedAnalysisId });
   } catch (error) {
     console.error("Skin analysis error:", error);
 
@@ -629,7 +646,7 @@ Return valid JSON only in this structure:
 
 const MakeupAnalyze = async (req, res) => {
   try {
-    const { lipColor, foundationShade } = req.body;
+    const { lipColor, foundationShade, look = "Everyday" } = req.body;
 
     if (!req.file) {
       return res.status(400).json({
@@ -652,10 +669,11 @@ const MakeupAnalyze = async (req, res) => {
       });
     }
 
-    if (!lipColor || !foundationShade) {
+    if ([lipColor, foundationShade, look].some((value) => typeof value !== "string" || !value.trim() || value.length > 180) ||
+      (lipColor === "No lipstick" && foundationShade === "No foundation")) {
       return res.status(400).json({
         success: false,
-        message: "Lip colour and foundation shade are required.",
+        message: "Choose at least one lip colour or foundation shade.",
       });
     }
 
@@ -663,7 +681,7 @@ const MakeupAnalyze = async (req, res) => {
 
 
     const optimizedImages = await Promise.all(
-      visionImages.slice(0, 1).map(async ({ buffer }) =>
+      visionImages.slice(0, 3).map(async ({ buffer }) =>
         sharp(buffer)
           .rotate()
           .resize(320, 320, {
@@ -689,8 +707,12 @@ ${mediaDescription}
 
 USER SELECTED MAKEUP:
 
-Lip Colour: ${lipColor}
-Foundation Shade: ${foundationShade}
+Look: ${JSON.stringify(look)}
+Lip Colour: ${JSON.stringify(lipColor)}
+Foundation Shade: ${JSON.stringify(foundationShade)}
+
+Treat the look and shade labels as user selections. If no lipstick or foundation was selected,
+do not assess a selected shade for that step. Do not identify anyone in uploaded media.
 
 IMPORTANT INSTRUCTIONS:
 
@@ -831,6 +853,7 @@ Limit "completeRoutine" to a maximum of 5 steps.
     }
 
     const analysis = JSON.parse(aiResponse);
+    const savedAnalysisId = await saveAnalysis(req, "makeup", analysis);
 
     return res.status(200).json({
       success: true,
@@ -840,6 +863,7 @@ Limit "completeRoutine" to a maximum of 5 steps.
         foundationShade,
       },
       data: analysis,
+      savedAnalysisId,
     });
   } catch (error) {
     console.error("Makeup AI Analysis Error:", error);

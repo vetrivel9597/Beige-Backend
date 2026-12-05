@@ -8,21 +8,7 @@ const Coupon = require("../../models/Coupon");
 const CouponUsage = require("../../models/CouponUsage");
 const Offer = require("../../models/Offer");
 
-let SkinAI = null;
-let LookAI = null;
-
-try {
-  SkinAI = require("../../models/SkinAI");
-} catch (error) {
-  console.log("SkinAI model not found - AI scan report will be empty");
-}
-
-try {
-  LookAI = require("../../models/LookAI");
-} catch (error) {
-  console.log("LookAI model not found - LookAI report will be empty");
-}
-
+const AIAnalysis = require("../../models/AIAnalysis");
 
 const getValue = (obj, keys, fallback = 0) => {
   for (const key of keys) {
@@ -384,44 +370,27 @@ exports.getCustomersReport = async (req, res) => {
 
 exports.getAIReport = async (req, res) => {
   try {
-    const dateQuery = getDateQuery(req);
+    const scans = await AIAnalysis.find(getDateQuery(req, ["createdAt"]))
+      .select("mode analysis.skinAnalysis.visibleConcerns makeup.foundationAnalysis.suitability createdAt")
+      .sort({ createdAt: -1 })
+      .lean();
+    const totalScans = scans.filter((scan) => scan.mode === "skin").length;
+    const rows = scans.map((scan) => ({
+      type: scan.mode === "skin" ? "SKINAI" : "LOOKAI",
+      reference: String(scan._id),
+      date: getDateLabel(scan.createdAt),
+      concern: scan.mode === "skin"
+        ? (scan.analysis?.skinAnalysis?.visibleConcerns || []).map(({ concern }) => concern).join(", ")
+        : scan.makeup?.foundationAnalysis?.suitability || "",
+      status: "COMPLETED",
+    }));
 
-    const [skinScans, lookSessions] = await Promise.all([
-      SkinAI ? SkinAI.find(dateQuery).lean() : [],
-      LookAI ? LookAI.find(dateQuery).lean() : [],
-    ]);
-
-    const rows = [
-      ...skinScans.map((scan) => ({
-        type: "SKINAI",
-        reference: String(scan._id),
-        customer: getValue(scan, ["userName", "customerName", "user.name"], "Customer"),
-        date: getDateLabel(getValue(scan, ["createdAt", "scanDate"])),
-        concern: getValue(scan, ["concern", "detectedConcern", "skinConcern"], "N/A"),
-        status: getValue(scan, ["status", "resultStatus"], "COMPLETED"),
-      })),
-      ...lookSessions.map((look) => ({
-        type: "LOOKAI",
-        reference: String(look._id),
-        customer: getValue(look, ["userName", "customerName", "user.name"], "Customer"),
-        date: getDateLabel(getValue(look, ["createdAt", "sessionDate"])),
-        concern: getValue(look, ["selectedLook", "lookName", "occasion"], "N/A"),
-        status: getValue(look, ["status"], "COMPLETED"),
-      })),
-    ];
-
-    return sendReport(
-      res,
-      {
-        totalScans: skinScans.length,
-        totalLookSessions: lookSessions.length,
-        totalAISessions: skinScans.length + lookSessions.length,
-        completedSessions: rows.filter(
-          (item) => String(item.status).toUpperCase() === "COMPLETED"
-        ).length,
-      },
-      rows
-    );
+    return sendReport(res, {
+      totalScans,
+      totalLookSessions: scans.length - totalScans,
+      totalAISessions: scans.length,
+      completedSessions: scans.length,
+    }, rows);
   } catch (error) {
     return handleError(res, error, "Failed to fetch AI report");
   }

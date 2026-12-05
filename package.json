@@ -3,8 +3,9 @@
   "version": "0.0.0",
   "private": true,
   "scripts": {
-    "start": "npm run build:client && nodemon ./bin/www",
-    "build:client": "npm --prefix ../Frontend/Beige run build"
+    "start": "node ./bin/www",
+    "dev": "nodemon ./bin/www",
+    "build:client": "npm --prefix ../Beige run build"
   },
   "dependencies": {
     "@ffprobe-installer/ffprobe": "^2.1.2",

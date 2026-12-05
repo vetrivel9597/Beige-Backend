@@ -1,12 +1,14 @@
-# NEWME
+# Beige Backend
 
-The storefront runs as a React single page app in the sibling `Beauty-care-frontend/` directory. Each storefront route has its own React page component under `Beauty-care-frontend/src/pages`, with shared layout and product components in `Beauty-care-frontend/src/components`.
-
-The Node/Express backend retains the API routes, database models and queries, authentication, sessions, file uploads, and payment processing. EJS templates and the Express view engine have been removed. Frontend images and media live in `client/public/Assets`; backend-generated invoices remain in `public/Assets/invoices`.
+The Express API uses MongoDB and runs independently of the storefront and admin panel.
 
 ## Run locally
 
-1. Install backend dependencies with `npm install` and frontend dependencies with `npm --prefix ../Beauty-care-frontend install`.
-2. Run `npm start` to build React and start Express on port 3000.
-3. For frontend development, run `npm --prefix ../Beauty-care-frontend start` in another terminal. The React dev server proxies backend requests to port 3000.
-# Beige-Backend
+1. Install dependencies with `npm ci --legacy-peer-deps`.
+2. Supply the variables listed in `config/environment.js` through a local `.env` file or the process environment. Use a development MongoDB database and test credentials for external services.
+3. Run `npm start` to start the API or `npm run dev` to restart it automatically when files change.
+4. Start the storefront and admin panel from their own repositories. Set their API URLs to the backend, and include their origins in the backend's `FRONTEND_URL` and `ADMIN_URL` settings.
+
+The backend also serves a built storefront if one is available. With the storefront checkout at `../Beige`, run `npm run build:client`. Set `STOREFRONT_BUILD_DIR` to use a different build directory.
+
+For AI analysis, run Ollama with the model set in `OLLAMA_MODEL` (default `qwen3-vl:2b-instruct`). `OLLAMA_URL` defaults to `http://localhost:11434`.

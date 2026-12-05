@@ -1,5 +1,6 @@
 
 const AdminModel = require("../../models/adminModule");
+const bcrypt = require("bcryptjs");
 const CryptoJS = require("crypto-js");
 const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
@@ -12,13 +13,6 @@ const JWT_EXPIRE = "1d";
 if (!JWT_SECRET || !CRYPTO_SECRET) {
   throw new Error("JWT_SECRET and CRYPTO_SECRET must be configured");
 }
-
-const encryptData = (value) => {
-  return CryptoJS.AES.encrypt(
-    String(value),
-    CRYPTO_SECRET
-  ).toString();
-};
 
 const decryptData = (encryptedValue) => {
   try {
@@ -33,6 +27,13 @@ const decryptData = (encryptedValue) => {
   } catch (error) {
     return "";
   }
+};
+
+const verifyPassword = async (password, stored) => {
+  if (typeof password !== "string" || !stored) return false;
+  if (/^\$2[aby]\$/.test(stored)) return bcrypt.compare(password, stored);
+  const legacy = decryptData(stored);
+  return Boolean(legacy) && legacy === password;
 };
 
 const generateToken = (admin) => {
@@ -166,7 +167,7 @@ exports.adminRegister = async (req, res) => {
     const admin = await AdminModel.create({
       name: name.trim(),
       email: normalizedEmail,
-      password: encryptData(password),
+      password: await bcrypt.hash(password, 12),
       role: adminRole,
       status: "ACTIVE",
       sessionVersion: 0,
@@ -224,22 +225,21 @@ exports.adminLogin = async (req, res) => {
       });
     }
 
-    if (admin.status !== "ACTIVE") {
+    if (admin.status !== "ACTIVE" || admin.isDeleted) {
       return res.status(403).json({
         status: false,
         message: "Your admin account is inactive",
       });
     }
 
-    const decryptedPassword = decryptData(admin.password);
-
-    if (!decryptedPassword || decryptedPassword !== password) {
+    if (!(await verifyPassword(password, admin.password))) {
       return res.status(401).json({
         status: false,
         message: "Invalid email or password",
       });
     }
 
+    if (!admin.password.startsWith("$2")) admin.password = await bcrypt.hash(password, 12);
     admin.sessionVersion = (admin.sessionVersion || 0) + 1;
 
     await admin.save();
@@ -435,7 +435,7 @@ exports.adminResetPassword = async (req, res) => {
       });
     }
 
-    admin.password = encryptData(newPassword);
+    admin.password = await bcrypt.hash(newPassword, 12);
     admin.resetToken = undefined;
     admin.resetTokenExpires = undefined;
     admin.sessionVersion = (admin.sessionVersion || 0) + 1;
@@ -564,16 +564,14 @@ exports.adminChangePassword = async (req, res) => {
       });
     }
 
-    const decryptedPassword = decryptData(admin.password);
-
-    if (!decryptedPassword || decryptedPassword !== currentPassword) {
+    if (!(await verifyPassword(currentPassword, admin.password))) {
       return res.status(400).json({
         status: false,
         message: "Current password is incorrect",
       });
     }
 
-    admin.password = encryptData(newPassword);
+    admin.password = await bcrypt.hash(newPassword, 12);
     admin.sessionVersion = (admin.sessionVersion || 0) + 1;
 
     await admin.save();

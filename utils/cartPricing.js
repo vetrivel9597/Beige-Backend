@@ -1,6 +1,9 @@
 const Usercart = require("../models/usercart"); // adjust paths
 const Offer = require("../models/Offer");
 
+const productPrice = (product) => Number(product.sellingPrice || product.discount_price || product.final_price || product.price || 0);
+const money = (amount) => Math.round((amount + Number.EPSILON) * 100) / 100;
+
 const getLiveOffers = () => {
   const now = new Date();
   return Offer.find({
@@ -13,7 +16,7 @@ const getLiveOffers = () => {
 
 // Pricing for one cart line. One offer wins (biggest discount; on a tie a product offer beats a category offer).
 const priceLine = (product, qty, offers) => {
-  const price = Number(product.sellingPrice || product.price) || 0;
+  const price = productPrice(product);
   const pid = String(product._id);
   const cid = String(product.categoryId || "");
 
@@ -26,8 +29,8 @@ const priceLine = (product, qty, offers) => {
     if (o.maxDiscount != null && Number.isFinite(Number(o.maxDiscount))) {
       d = Math.min(d, Number(o.maxDiscount));
     }
-    d = Math.min(price, Math.round(d));
-    return { discountAmount: d, offerPrice: Math.round(price - d) };
+    d = Math.min(price, money(d));
+    return { discountAmount: d, offerPrice: money(price - d) };
   };
 
   const best = offers
@@ -98,4 +101,4 @@ const priceCart = async (userid) => {
   };
 };
 
-module.exports = { getLiveOffers, priceLine, priceCart };
+module.exports = { getLiveOffers, priceLine, priceCart, productPrice };

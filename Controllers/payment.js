@@ -23,8 +23,7 @@ const Delivery = require("../models/Delivery")
 const Return = require("../models/ReturnModel");
 const Coupon = require("../models/Coupon");
 const CouponUsage = require("../models/CouponUsage");
-//const { getCheckoutQuote } = require("../services/checkoutQuote");
-const { getCheckoutQuote } = require("../utils/checkoutQuote"); // adjust path
+const { getCheckoutQuote } = require("../services/checkoutQuote");
 
 const RETURN_WINDOW_DAYS = 7;
 
@@ -462,7 +461,7 @@ exports.createOrder = async (req, res) => {
       productname: product.productname || "Product",
       productimages: product.productimages || [],
       productdetails: [{
-        price: Number(product.sellingPrice || product.price || 0),
+        price: pricing.price,
         gstPrice: Number(product.gst_price || 0),
         size: product.size || "",
         shade: product.shade || "",
@@ -707,7 +706,10 @@ exports.verifyPayment = async (req, res) => {
 				message: "Payment record not found",
 			});
 		}
-		const checkoutData = existingPayment.responseData?.checkout || orderData;
+		const checkoutData = existingPayment.responseData?.checkout;
+        if (!checkoutData) {
+            return res.status(409).json({ success: false, message: "Checkout details are missing. Please contact support." });
+        }
 
 
 
@@ -973,56 +975,14 @@ exports.verifyPayment = async (req, res) => {
 };
 
 exports.pastOrder = async (req, res) => {
-	try {
-		const { userid } = req.body?.data || req.body || {};
-
-
-		if (!userid) {
-			return res.status(400).json({
-				success: false,
-				message: "User ID is required"
-			});
-		}
-
-		if (!mongoose.Types.ObjectId.isValid(userid)) {
-			return res.status(400).json({
-				success: false,
-				message: "Invalid User ID"
-			});
-		}
-
-		const orders = await Orders.find({
-			userid: userid
-		})
-			.sort({ orderdate: -1 })
-			.lean();
-
-
-		console.log('orders', orders)
-
-
-		if (!orders.length) {
-			return res.status(200).json({
-				success: true,
-				message: "No past orders found",
-				orderList: []
-			});
-		}
-
-		return res.status(200).json({
-			success: true,
-			message: "Past orders fetched successfully",
-			orderList: orders
-		});
-
-	} catch (error) {
-		console.log("Past Order Error:", error);
-
-		return res.status(500).json({
-			success: false,
-			message: "Unable to fetch past orders"
-		});
-	}
+  try {
+    const orderList = await Orders.find({ userid: res.locals.user_id })
+      .sort({ orderdate: -1 }).lean();
+    return res.json({ success: true, orderList });
+  } catch (error) {
+    console.error("Past Order Error:", error);
+    return res.status(500).json({ success: false, message: "Unable to fetch past orders" });
+  }
 };
 
 
@@ -1157,7 +1117,7 @@ exports.getDeliveryByOrderId = async (req, res) => {
 
 		const { orderId } = req.params;
 
-		const delivery = await Delivery.findOne({ orderId })
+		const delivery = await Delivery.findOne({ orderId, userid: res.locals.user_id })
 
 		if (!delivery) {
 			return res.status(404).json({
@@ -1188,10 +1148,10 @@ exports.getUserDeliveries = async (req, res) => {
 	try {
 		const { userid } = req.params;
 
-		if (!mongoose.Types.ObjectId.isValid(userid)) {
-			return res.status(400).json({
+		if (String(res.locals.user_id) !== userid) {
+			return res.status(404).json({
 				success: false,
-				message: "Invalid User ID"
+				message: "Delivery details not found"
 			});
 		}
 
@@ -1364,7 +1324,7 @@ exports.getDeliveryHistory = async (req, res) => {
 	try {
 		const { orderId } = req.params;
 
-		const delivery = await Delivery.findOne({ orderId })
+		const delivery = await Delivery.findOne({ orderId, userid: res.locals.user_id })
 			.select("orderId deliveryStatus statusHistory")
 			.lean();
 
@@ -1434,47 +1394,6 @@ exports.returnOrders = async (req, res) => {
 			});
 		}
 
-		const GetOrder = await Orders.findById(orderId);
-
-		if (!GetOrder) {
-			return res.status(404).json({
-				status: false,
-				message: "Order not found",
-			});
-		}
-
-		if (String(GetOrder.deliveryStatus).toLowerCase() !== "delivered") {
-			return res.status(400).json({
-				status: false,
-				message: "Only delivered orders can be returned",
-			});
-		}
-
-
-		return res.status(200).json({
-			status: true,
-			message: "Return request submitted successfully",
-		});
-	} catch (error) {
-		return res.status(500).json({
-			status: false,
-			message: error.message,
-		});
-	}
-};
-
-exports.returnOrders = async (req, res) => {
-	try {
-		const body = req.body?.data || req.body;
-		const { orderId, items, reason, description } = body;
-
-		if (!orderId || !Array.isArray(items) || items.length === 0 || !reason) {
-			return res.status(400).json({
-				status: false,
-				message: "orderId, items and reason are required",
-			});
-		}
-
 		if (!mongoose.Types.ObjectId.isValid(orderId)) {
 			return res.status(400).json({
 				status: false,
@@ -1489,20 +1408,12 @@ exports.returnOrders = async (req, res) => {
 			});
 		}
 
-		const order = await Orders.findById(orderId);
+		const order = await Orders.findOne({ _id: orderId, userid: res.locals.user_id });
 
 		if (!order) {
 			return res.status(404).json({
 				status: false,
 				message: "Order not found",
-			});
-		}
-
-		const loggedInUserId = req.user?._id || req.user?.id;
-		if (loggedInUserId && String(order.userid) !== String(loggedInUserId)) {
-			return res.status(403).json({
-				status: false,
-				message: "You cannot return this order",
 			});
 		}
 

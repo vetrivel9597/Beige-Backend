@@ -33,7 +33,7 @@ async function verifyToken(req, res, next) {
   try {
     const [storedToken, user] = await Promise.all([
       Token.findOne({ token: bearerToken }).select('_id'),
-      User.findById(userId).select('_id'),
+      User.findOne({ _id: userId, isBlocked: { $ne: true } }).select('_id'),
     ]);
     if (!storedToken || !user) {
       return res.status(401).json({ status: false, message: 'Your login session has expired. Please sign in again.' });

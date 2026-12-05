@@ -10,7 +10,7 @@ function CheckAdminPermission(moduleName, action) {
         });
       }
 
-      if (admin.role === "SUPER_ADMIN") {
+      if (String(admin.role).toUpperCase() === "SUPER_ADMIN") {
         return next();
       }
 

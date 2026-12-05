@@ -20,8 +20,7 @@ var app = express();
 const allowedOrigins = [
   process.env.FRONTEND_URL,
   process.env.ADMIN_URL,
-  'http://localhost:5173',
-  'https://w7rmnnqg-5173.inc1.devtunnels.ms'
+  ...(process.env.NODE_ENV !== 'production' ? ['http://localhost:5173'] : [])
 ]
   .flatMap((value) => String(value || '').split(','))
   .map((value) => value.trim())
@@ -115,49 +114,18 @@ app.get('/sitemap.xml', async (req, res, next) => {
 });
 
 
+const adminAuth = require('./Middleware/adminAuth');
+const checkAdminPermission = require('./Middleware/CheckAdminPermission');
+for (const route of ['/invoices', '/Assets/invoices']) {
+  app.use(route, adminAuth, checkAdminPermission('ORDERS', 'view'),
+    express.static(path.join(__dirname, 'public', route), { fallthrough: false, index: false }));
+}
 app.use(express.static(path.join(__dirname, 'public')));
 
 
-// const PUBLIC_DIR = path.join(__dirname, "public");
-// const INVOICE_DIR = path.join(PUBLIC_DIR, "invoices");
-
-// if (!fs.existsSync(INVOICE_DIR)) {
-//   fs.mkdirSync(INVOICE_DIR, { recursive: true });
-// }
-
-// app.use(express.static(PUBLIC_DIR));
-
-// app.use(
-//   "/invoices",
-//   express.static(INVOICE_DIR)
-// );
-
-
-const reactBuild = path.join(
-  __dirname,
-  '..',
-  'Beauty-care-frontend',
-  'build'
-);
-
-app.use(express.static(reactBuild, { index: false }));
-
-app.use((req, res, next) => {
-  if (
-    req.method === 'GET' &&
-    (req.headers.accept || '').includes('text/html') &&
-    !req.path.startsWith('/admin')
-  ) {
-    return res.sendFile(
-      path.join(reactBuild, 'index.html'),
-      (err) => {
-        if (err) next();
-      }
-    );
-  }
-
-  next();
-});
+const storefrontBuild = process.env.STOREFRONT_BUILD_DIR
+  ? path.resolve(process.env.STOREFRONT_BUILD_DIR)
+  : path.join(__dirname, '..', 'Beige', 'dist');
 
 // ================= SESSION =================
 
@@ -171,6 +139,14 @@ app.use(session({
 
 app.use('/user', userRouter);
 app.use('/admin', adminRouter);
+
+app.use(express.static(storefrontBuild, { index: false }));
+app.get('*', (req, res, next) => {
+  if (/^\/(user|admin)(?:\/|$)/.test(req.path) || !req.accepts('html')) return next();
+  return res.sendFile(path.join(storefrontBuild, 'index.html'), (error) => {
+    if (error) next(error);
+  });
+});
 
 // ================= 404 ERROR =================
 

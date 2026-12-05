@@ -4,6 +4,8 @@ const Userroute = require("../Controllers/UserController");
 const blogModule = require("../models/Blog");
 const faqModule = require('../models/faq');
 const categoryModule = require('../models/categories');
+const adminAuth = require("../Middleware/adminAuth");
+const CheckAdminPermission = require("../Middleware/CheckAdminPermission");
 const userauth = require("../Middleware/auth")
 const siteSetting = require("../models/siteSetting.js")
 const { uploads } = require("../cloudinary/storage");
@@ -19,6 +21,8 @@ const UserMarketingController = require("../Controllers/UserMarketingController.
 const LandingPage = require("../models/LandingPage");
 const CmsBanner = require("../models/Banner");
 const CmsBlog = require("../models/Blog");
+const { getOpenDeletionRequest, submitDeletionRequest } = require("../services/privacyRequests");
+const StorefrontShades = require("../Controllers/StorefrontShadesController");
 const CmsStaticPage = require("../models/StaticPage");
 require('../config/environment');
 
@@ -167,7 +171,7 @@ router.get('/api/marketing/referral', userauth, UserMarketingController.getRefer
 router.post('/api/marketing/apply-coupon', userauth, UserMarketingController.applyCoupon);
 router.get('/api/product/:category/:pagelink', async (req, res, next) => {
   try {
-    const product = await Product.findOne({ pagelink: req.params.pagelink.trim().toLowerCase() });
+    const product = await Product.findOne({ pagelink: req.params.pagelink.trim().toLowerCase(), productStatus: 1 });
     if (!product) return res.status(404).json({ status: false, message: 'Product not found' });
     res.json({ status: true, product });
   } catch (error) { next(error); }
@@ -176,6 +180,19 @@ router.get('/products/:productId/reviews', optionalAuth, ReviewController.listPr
 router.post('/products/:productId/reviews', userauth, ReviewController.createProductReview);
 router.get('/api/auth/me', userauth, Userroute.getCurrentUser);
 router.post('/api/auth/logout', userauth, Userroute.logout);
+router.get('/api/account/deletion-request', userauth, async (req, res, next) => {
+  try {
+    const request = await getOpenDeletionRequest(res.locals.user_id);
+    return res.json({ status: true, request });
+  } catch (error) { return next(error); }
+});
+router.post('/api/account/deletion-request', userauth, async (req, res, next) => {
+  try {
+    const request = await submitDeletionRequest(res.locals.user_id);
+    return res.json({ status: true, request });
+  } catch (error) { return next(error); }
+});
+router.get('/api/ai/shades', StorefrontShades.list);
 router.get('/api/ai/analyses', userauth, aiAnalysisController.list);
 router.delete('/api/ai/analyses', userauth, aiAnalysisController.removeAll);
 
@@ -279,28 +296,38 @@ router.post("/verifyOTP", AuthController.verifyOTP);
 router.post("/resendOTP", AuthController.resendOTP);
 router.post("/forgot-password", AuthController.forgotPassword);
 router.post("/reset-password", AuthController.resetPassword);
-router.post("/skinAnalyze", aiMediaUpload, AiController.SkinAnalyze);
-router.post("/makeupBaseAnalyze", aiMediaUpload, AiController.MakeupAnalyze);
-router.post("/Wishlist", Userroute.Wishlist);
-router.post("/cart", Userroute.cart);
+function requireAnalysisConsent(req, res, next) {
+  if (req.body?.consent !== "true") {
+    return res.status(400).json({ success: false, message: "Consent is required to analyze a face image." });
+  }
+  if (req.body.saveResult === "true" && !req.authUserId) {
+    return res.status(401).json({ success: false, message: "Sign in to save your analysis." });
+  }
+  return next();
+}
+
+router.post("/skinAnalyze", optionalAuth, aiMediaUpload, requireAnalysisConsent, AiController.SkinAnalyze);
+router.post("/makeupBaseAnalyze", optionalAuth, aiMediaUpload, requireAnalysisConsent, AiController.MakeupAnalyze);
+router.post("/Wishlist", userauth, Userroute.Wishlist);
+router.post("/cart", userauth, Userroute.cart);
 
 
 
 
 router.post("/create-order", userauth, paymentController.createOrder);
 router.post("/verify-payments", userauth, paymentController.verifyPayment);
-router.post("/past-orders", paymentController.pastOrder);
-router.post("/return-Orders", paymentController.returnOrders);
+router.post("/past-orders", userauth, paymentController.pastOrder);
+router.post("/return-Orders", userauth, paymentController.returnOrders);
 
 
-router.get("/delivery-history/:orderId", paymentController.getDeliveryHistory);
-router.get("/all-deliveries", paymentController.getAllDeliveries);
-router.get("/delivery/:orderId", paymentController.getDeliveryByOrderId);
-router.get("/user-deliveries/:userid", paymentController.getUserDeliveries);
-router.post("/update-delivery/:orderId", paymentController.updateDeliveryStatus);
-router.post("/update-tracking/:orderId", paymentController.updateTrackingDetails);
-router.post("/create-delivery", paymentController.createDelivery);
-router.delete("/delete-delivery/:orderId", paymentController.deleteDelivery);
+router.get("/delivery-history/:orderId", userauth, paymentController.getDeliveryHistory);
+router.get("/all-deliveries", adminAuth, CheckAdminPermission("ORDERS", "view"), paymentController.getAllDeliveries);
+router.get("/delivery/:orderId", userauth, paymentController.getDeliveryByOrderId);
+router.get("/user-deliveries/:userid", userauth, paymentController.getUserDeliveries);
+router.post("/update-delivery/:orderId", adminAuth, CheckAdminPermission("ORDERS", "edit"), paymentController.updateDeliveryStatus);
+router.post("/update-tracking/:orderId", adminAuth, CheckAdminPermission("ORDERS", "edit"), paymentController.updateTrackingDetails);
+router.post("/create-delivery", adminAuth, CheckAdminPermission("ORDERS", "edit"), paymentController.createDelivery);
+router.delete("/delete-delivery/:orderId", adminAuth, CheckAdminPermission("ORDERS", "delete"), paymentController.deleteDelivery);
 
 
 

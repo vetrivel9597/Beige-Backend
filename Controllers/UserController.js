@@ -1,3 +1,4 @@
+const { priceCart } = require("../utils/cartPricing");
 const mongoose = require('mongoose');
 require('../config/environment');
 const jwt = require("jsonwebtoken");
@@ -89,6 +90,10 @@ function safeUser(user) {
   return {
     id: String(user._id),
     username: user.username || '',
+    lastname: user.lastname || '',
+    name: [user.username, user.lastname].filter(Boolean).join(' '),
+    default_address: user.default_address || '',
+    other_address: user.other_address || [],
     email: user.email,
     mobile: user.mobile || '',
     dialCode: user.dailCode || '',
@@ -1511,7 +1516,7 @@ const viewcart = async (req, res) => {
 
   let userID;
   let ID;
-  const usertoken = req.query.token;
+  const usertoken = typeof req.query.token === 'string' ? req.query.token : '';
   const bearerToken = usertoken.startsWith('Bearer') ? usertoken.split(' ')[1] : usertoken;
   try {
     const decoded = await new Promise((resolve, reject) => {
@@ -2291,43 +2296,39 @@ const getProducts = async (req, res) => {
   }
 };
 
-const updateProfile = async (req, res) => {
-  let userID = res.locals.user_id;
-  const data = req.body;
-  // console.log("updateProfile----", data);
-
-
+const updateProfile = async (req, res, next) => {
   try {
-    if (userID) {
-      const findProfiledata = await User.findOne({ _id: userID });
-      if (findProfiledata) {
-        const updateData = await User.findByIdAndUpdate({ _id: userID },
-          {
-            $set: {
-              username: data.firstName,
-              lastname: data.lastName,
-              mobile: data.phoneNumber,
-              dob: data.dob,
-              gender: data.gender,
-              dailCode: data.dialcode,
-              default_address: data.address
-            },
-          })
-        if (updateData) {
-          res.json({ status: true, message: "Profile Updated" });
-        } else {
-          res.json({ status: false, message: "Something went wrong" });
-        }
+    const body = req.body?.data || req.body || {};
+    const names = {
+      username: body.firstName,
+      lastname: body.lastName,
+      mobile: body.phoneNumber,
+      dob: body.dob,
+      gender: body.gender,
+      dailCode: body.dialcode,
+      default_address: body.address,
+    };
+    const changes = {};
+    for (const [key, value] of Object.entries(names)) {
+      if (value === undefined) continue;
+      if (typeof value !== "string" || value.length > (key === "default_address" ? 500 : 120)) {
+        return res.status(400).json({ status: false, message: "Enter valid profile details." });
       }
-    } else {
-      res.json({ status: false, message: "User Not Found" });
+      changes[key] = value.trim();
+    }
+    if (changes.username === "" || (changes.mobile && !/^\d{6,15}$/.test(changes.mobile))) {
+      return res.status(400).json({ status: false, message: "Enter a valid name and phone number." });
     }
 
+    const user = await User.findByIdAndUpdate(
+      res.locals.user_id, { $set: changes }, { new: true, runValidators: true }
+    );
+    if (!user) return res.status(404).json({ status: false, message: "User not found." });
+    return res.json({ status: true, message: "Profile updated.", user: safeUser(user) });
   } catch (error) {
-    console.log('err', error);
-    res.status(500).send(error);
+    return next(error);
   }
-}
+};
 
 const getCurrentUser = async (req, res) => {
   try {
@@ -3213,7 +3214,8 @@ const deletesitemap = async function (req, res) {
 
 const cart = async (req, res) => {
   try {
-    const { userid, productid, quantity, type } = req.body.data;
+    const { productid, quantity, type } = req.body?.data || req.body || {};
+    const userid = res.locals.user_id;
 
 
     if (!userid) {
@@ -3227,121 +3229,14 @@ const cart = async (req, res) => {
 
 
     if (type === "get") {
-      const getCart = await Usercart.findOne({ userid })
-        .populate("product.productid");
-
-      if (!getCart) {
-        return res.status(200).json({
-          status: true,
-          data: [],
-          message: "Your cart is empty"
-        });
-      }
-
-      const now = new Date();
-      const offers = await Offer.find({
-        isActive: true,
-        offerType: "AUTOMATIC",
-        validFrom: { $lte: now },
-        validTo: { $gte: now },
-      }).lean();
-
-
-      const priceLine = (product, qty) => {
-        const price = Number(product.sellingPrice || product.price) || 0;
-        const productIdStr = String(product._id);
-        const categoryIdStr = String(product.categoryId || "");
-
-        const calc = (offer) => {
-          const value = Math.max(0, Number(offer.value) || 0);
-          let discount =
-            offer.discountType === "PERCENTAGE" ? (price * value) / 100
-              : offer.discountType === "FLAT" ? value
-                : 0;
-          if (offer.maxDiscount != null && Number.isFinite(Number(offer.maxDiscount))) {
-            discount = Math.min(discount, Number(offer.maxDiscount));
-          }
-          discount = Math.min(price, Math.round(discount));
-          return { discountAmount: discount, offerPrice: Math.round(price - discount) };
-        };
-
-        const best = offers
-          .filter((o) => qty >= (Number(o.minItems) || 1))
-          .filter((o) => {
-            if (o.target === "PRODUCTS")
-              return (o.applicableProducts || []).some((id) => String(id) === productIdStr);
-            if (o.target === "CATEGORY" || o.target === "CATEGORIES")
-              return (o.applicableCategories || []).some((id) => String(id) === categoryIdStr);
-            return false;
-          })
-          .map((o) => ({ offer: o, ...calc(o) }))
-          .filter((d) => d.discountAmount > 0)
-          .sort(
-            (a, b) =>
-              b.discountAmount - a.discountAmount ||
-              (b.offer.target === "PRODUCTS") - (a.offer.target === "PRODUCTS")
-          )[0];
-
-        if (!best) {
-          return {
-            offer: "no",
-            price,
-            quantity: qty,
-            discountAmount: 0,
-            offerPrice: price,
-            totalDiscount: 0,
-            originalTotal: price * qty,
-            lineTotal: price * qty,
-          };
-        }
-
-        return {
-          offer: "yes",
-          offerId: best.offer._id,
-          offerName: best.offer.name,
-          offerTarget: best.offer.target,
-          discountType: best.offer.discountType,
-          offerValue: best.offer.value,
-          minItems: best.offer.minItems || 1,
-          offerValidTo: best.offer.validTo,
-          price,
-          quantity: qty,
-          discountAmount: best.discountAmount,
-          offerPrice: best.offerPrice,
-          totalDiscount: best.discountAmount * qty,
-          originalTotal: price * qty,
-          lineTotal: best.offerPrice * qty,
-        };
-      };
-
-      const cartObj = getCart.toObject();
-
-      let subtotal = 0;
-      let totalDiscount = 0;
-      let finalAmount = 0;
-
-      cartObj.product = cartObj.product.map((item) => {
-        const productDoc = item.productid;
-        if (!productDoc || !productDoc._id) return item;
-
-        const qty = Math.max(1, Number(item.quantity) || 1);
-        const pricing = priceLine(productDoc, qty);
-
-        subtotal += pricing.originalTotal;
-        totalDiscount += pricing.totalDiscount;
-        finalAmount += pricing.lineTotal;
-
-        return { ...item, pricing };
-      });
-
-      return res.status(200).json({
+      const priced = await priceCart(userid);
+      return res.json({
         status: true,
-        data: cartObj,
-        summary: { subtotal, totalDiscount, finalAmount },
-        message: "Your cart fetched successfully"
+        data: priced?.cart || [],
+        summary: priced?.summary,
+        message: priced ? "Your cart fetched successfully" : "Your cart is empty",
       });
     }
-
 
     if (type === "post") {
       if (!productid) {
@@ -3358,6 +3253,14 @@ const cart = async (req, res) => {
           status: false,
           message: "Quantity must be a valid positive number"
         });
+      }
+
+      if (!ObjectId.isValid(productid)) {
+        return res.status(400).json({ status: false, message: "Invalid product ID." });
+      }
+      const product = await Product.findOne({ _id: productid, productStatus: 1 }).select("quantity");
+      if (!product || Number(product.quantity) < productQuantity) {
+        return res.status(409).json({ status: false, message: "That quantity is unavailable." });
       }
 
       let existCart = await Usercart.findOne({ userid });
@@ -3387,9 +3290,11 @@ const cart = async (req, res) => {
       );
 
       if (existProduct) {
-        existProduct.quantity = String(
-          Number(existProduct.quantity) + productQuantity
-        );
+        const nextQuantity = Number(existProduct.quantity) + productQuantity;
+        if (nextQuantity > Number(product.quantity)) {
+          return res.status(409).json({ status: false, message: "That quantity is unavailable." });
+        }
+        existProduct.quantity = String(nextQuantity);
       } else {
         existCart.product.push({
           productid,
@@ -3416,14 +3321,16 @@ const cart = async (req, res) => {
       const line = existCart?.product.find((i) => String(i.productid) === String(productid));
       if (!line) return res.status(404).json({ status: false, message: "Product not in cart" });
 
+      const product = await Product.findOne({ _id: line.productid, productStatus: 1 }).select("quantity");
+      if (!product || q > Number(product.quantity)) {
+        return res.status(409).json({ status: false, message: "That quantity is unavailable." });
+      }
       line.quantity = String(q);
       await existCart.save();
 
-      const priced = await priceCart(userid);
       return res.status(200).json({
         status: true,
-        data: priced.cart,
-        summary: priced.summary,
+        data: existCart,
         message: "Cart updated successfully",
       });
     }
@@ -3477,19 +3384,10 @@ const cart = async (req, res) => {
 
 const Wishlist = async (req, res) => {
   try {
-    const { type, userId, productId, email } = req.body.data || req.body;
-
-
+    const { type, productId } = req.body?.data || req.body || {};
+    const userId = res.locals.user_id;
 
     if (type === "get") {
-
-      if (!email) {
-        return res.status(400).json({
-          status: false,
-          message: "Email is required"
-        });
-      }
-
       const UserWishlist = await UserWishList.find({
         userId,
         status: 1
@@ -3521,7 +3419,7 @@ const Wishlist = async (req, res) => {
         productId
       });
 
-      if (existingWishlist) {
+      if (existingWishlist?.status === 1) {
         await UserWishList.deleteOne({
           _id: existingWishlist._id
         });
@@ -3532,11 +3430,11 @@ const Wishlist = async (req, res) => {
         });
       }
 
-      const newWishlist = await UserWishList.create({
-        userId,
-        productId,
-        status: 1
-      });
+      const newWishlist = await UserWishList.findOneAndUpdate(
+        { userId, productId },
+        { $set: { status: 1 } },
+        { upsert: true, new: true }
+      );
 
       return res.status(201).json({
         status: true,

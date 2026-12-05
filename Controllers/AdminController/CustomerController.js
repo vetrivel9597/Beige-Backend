@@ -9,6 +9,7 @@ const Wishlist = require("../../models/whislist");
 const AIAnalysis = require("../../models/AIAnalysis");
 const SiteAddress = require("../../models/siteAddress");
 const CustomerNote = require("../../models/CustomerNoteModel");
+const { submitDeletionRequest } = require("../../services/privacyRequests");
 const PrivacyRequest = require("../../models/PrivacyRequestModel");
 const sendEmail = require("../../utils/sendEmail");
 
@@ -380,6 +381,7 @@ exports.getCustomerById = async (req, res) => {
             aiRows,
             wishlistRows,
             reviews,
+            privacyRequests,
             notes,
         ] = await Promise.all([
             getOrderStats([userId]),
@@ -398,6 +400,7 @@ exports.getCustomerById = async (req, res) => {
                 )
                 .lean(),
             getReviews(userId),
+            PrivacyRequest.find({ userId }).select("requestId type status createdAt completedAt").sort({ createdAt: -1 }).limit(20).lean(),
             CustomerNote.find({ userId })
                 .sort({ createdAt: -1 })
                 .populate("createdBy", "name username email")
@@ -446,6 +449,7 @@ exports.getCustomerById = async (req, res) => {
             })),
             addresses: buildAddresses(user, siteAddresses),
             aiHistory: mapAiHistory(aiRows),
+            privacyRequests,
             wishlist,
             reviews,
             supportNotes: notes.map((item) => ({
@@ -926,29 +930,11 @@ exports.requestAccountDeletion = async (req, res) => {
             });
         }
 
-        const pending = await PrivacyRequest.findOne({
-            userId: id,
-            type: "DELETE",
-            status: "PENDING",
-        });
-
-        if (pending) {
-            return res.status(409).json({
-                status: false,
-                message: "A deletion request for this customer is already pending",
-            });
-        }
-
-        const request = await PrivacyRequest.create({
-            userId: id,
-            type: "DELETE",
-            status: "PENDING",
-            requestedBy: getAdminId(req),
-        });
+        const request = await submitDeletionRequest(id, getAdminId(req));
 
         return res.status(201).json({
             status: true,
-            message: "Customer deletion request submitted",
+            message: "Customer deletion request is pending",
             data: { requestId: request._id },
         });
     } catch (error) {

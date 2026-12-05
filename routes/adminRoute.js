@@ -16,6 +16,7 @@ const CategoryController = require("../Controllers/AdminController/CategoryContr
 const ProductBasicsController = require("../Controllers/AdminController/ProductBasicsController");
 const ProductPricing = require("../Controllers/AdminController/ProductPricingController");
 const ProductMedia = require("../Controllers/AdminController/ProductMediaController");
+const ShadeController = require("../Controllers/AdminController/ShadeController");
 const ProductVariant = require("../Controllers/AdminController/ProductVariantController");
 const ProductIngredients = require("../Controllers/AdminController/ProductIngredientsController");
 const ProductAiTags = require("../Controllers/AdminController/ProductAiTagsController");
@@ -408,7 +409,7 @@ router.get(
   adminControllers.seperatepagedetail,
 );
 
-router.post("/admin-register", Auth.adminRegister);
+router.post("/admin-register", AuthAdmin, requireAdminRole(), Auth.adminRegister);
 router.post("/admin-login", Auth.adminLogin);
 router.post("/admin-forget-password", Auth.adminForgetPassword);
 router.post("/admin-verify-otp", Auth.adminVerifyOtp);
@@ -419,372 +420,376 @@ router.post("/admin-change-password", AuthAdmin, Auth.adminChangePassword);
 router.get("/admin-profile", AuthAdmin, Auth.getAdminProfile);
 router.get("/admin-check-auth", AuthAdmin, Auth.checkAdminAuth);
 
-router.get("/dashboard", AuthAdmin, dashboardController.dashboard);
+router.get("/dashboard", AuthAdmin, CheckAdminPermission("DASHBOARD", "view"), dashboardController.dashboard);
 router.get("/sidebar-modules", AuthAdmin, Sidebarcontroller.sidebarModules);
 
-router.get("/getproduct", AuthAdmin, ProductController.getProducts);
-router.delete("/deleteproduct/:id", AuthAdmin, ProductController.deleteProduct);
+router.get("/getproduct", AuthAdmin, CheckAdminPermission("PRODUCT", "view"), ProductController.getProducts);
+router.delete("/deleteproduct/:id", AuthAdmin, CheckAdminPermission("PRODUCT", "delete"), ProductController.deleteProduct);
 router.patch(
   "/bulk-update-status",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("PRODUCT", "edit"),
   ProductController.bulkUpdateStatus,
 );
 router.patch(
   "/bulk-update-category",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("PRODUCT", "edit"),
   ProductController.bulkUpdateCategory,
 );
-router.post("/bulk-import", AuthAdmin, ProductController.bulkImport);
+router.post("/bulk-import", AuthAdmin, CheckAdminPermission("PRODUCT", "create"), ProductController.bulkImport);
 router.post(
   "/createproduct",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("PRODUCT", "create"),
   uploads.single("image"),
   ProductController.createProduct,
 );
-router.get("/getproduct/:id", AuthAdmin, ProductController.getSingleProduct);
+router.get("/getproduct/:id", AuthAdmin, CheckAdminPermission("PRODUCT", "view"), ProductController.getSingleProduct);
 
 router.post(
-  "/add-category",
+  "/add-category", AuthAdmin, CheckAdminPermission("CATEGORY", "create"),
   uploads.single("image"),
   CategoryController.addCategory,
 );
-router.get("/get-categories", AuthAdmin, CategoryController.getCategories);
+router.get("/get-categories", AuthAdmin, CheckAdminPermission("CATEGORY", "view"), CategoryController.getCategories);
 router.post(
   "/create-category",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("CATEGORY", "create"),
   uploads.single("image"),
   CategoryController.createCategory,
 );
 router.put(
   "/update-category/:id",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("CATEGORY", "edit"),
   uploads.single("image"),
   CategoryController.updateCategory,
 );
 router.delete(
   "/delete-category/:id",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("CATEGORY", "delete"),
   CategoryController.deleteCategory,
 );
 
 router.get(
   "/get-collections",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("COLLECTION", "view"),
   CollectionController.getAllCollections,
 );
 router.get(
   "/get-collection/:id",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("COLLECTION", "view"),
   CollectionController.getSingleCollection,
 );
 router.post(
   "/create-collection",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("COLLECTION", "create"),
   uploads.single("image"),
   CollectionController.createCollection,
 );
 router.put(
   "/update-collection/:id",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("COLLECTION", "edit"),
   uploads.single("image"),
   CollectionController.updateCollection,
 );
 router.delete(
   "/delete-collection/:id",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("COLLECTION", "delete"),
   CollectionController.deleteCollection,
 );
 
 router.post(
   "/createproduct-basics",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("PRODUCT", "create"),
   ProductBasicsController.createProductBasics,
 );
 router.get(
   "/getproduct-basics/:id",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("PRODUCT", "view"),
   ProductBasicsController.getSingleProductBasics,
 );
 router.put(
   "/updateproduct-basics/:id",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("PRODUCT", "edit"),
   ProductBasicsController.updateProductBasics,
 );
 router.get(
   "/getproduct-basics",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("PRODUCT", "view"),
   ProductBasicsController.getAllProductBasics,
 );
 router.get(
   "/getproduct-basics-by-product/:productId",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("PRODUCT", "view"),
   ProductBasicsController.getProductBasicsByProductId,
 );
 router.delete(
   "/deleteproduct-basics/:id",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("PRODUCT", "delete"),
   ProductBasicsController.deleteProductBasics,
 );
 
 router.post(
   "/createproduct-pricing",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("PRODUCT", "create"),
   ProductPricing.createProductPricing,
 );
 router.get(
   "/getproduct-pricing",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("PRODUCT", "view"),
   ProductPricing.getAllProductPricing,
 );
 router.put(
   "/updateproduct-pricing/:id",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("PRODUCT", "edit"),
   ProductPricing.updateProductPricing,
 );
 router.delete(
   "/deleteproductpricing/:id",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("PRODUCT", "delete"),
   ProductPricing.deleteProductPricing,
 );
 
 router.post(
   "/createproduct-media",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("PRODUCT", "create"),
   ProductMedia.uploadProductImages,
   ProductMedia.createProductMedia,
 );
-router.get("/getproduct-media", AuthAdmin, ProductMedia.getProductMedia);
+router.get("/getproduct-media", AuthAdmin, CheckAdminPermission("PRODUCT", "view"), ProductMedia.getProductMedia);
 router.get(
   "/getproduct-media/:productId",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("PRODUCT", "view"),
   ProductMedia.getProductMedia,
 );
 router.put(
   "/updateproduct-media/:productId",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("PRODUCT", "edit"),
   ProductMedia.uploadProductImages,
   ProductMedia.updateProductMedia,
 );
 
 router.post(
   "/createproduct-variant",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("PRODUCT", "create"),
   ProductVariant.createProductVariant,
 );
 router.get(
   "/getproduct-variant",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("PRODUCT", "view"),
   ProductVariant.getAllProductVariants,
 );
 router.get(
   "/getproduct-variant/:productId",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("PRODUCT", "view"),
   ProductVariant.getProductVariantsByProductId,
 );
 router.put(
   "/updateproduct-variant/:id",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("PRODUCT", "edit"),
   ProductVariant.updateProductVariant,
 );
 router.delete(
   "/deleteproduct-variant/:id",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("PRODUCT", "delete"),
   ProductVariant.deleteProductVariant,
 );
 
+router.get("/shades", AuthAdmin, CheckAdminPermission("SHADES", "view"), ShadeController.list);
+router.put("/shades/:id", AuthAdmin, CheckAdminPermission("SHADES", "edit"), ShadeController.update);
+
 router.post(
   "/createproduct-ingredients",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("PRODUCT", "create"),
   ProductIngredients.createProductIngredients,
 );
 router.get(
   "/getproduct-ingredients/:productId",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("PRODUCT", "view"),
   ProductIngredients.getProductIngredients,
 );
 router.put(
   "/updateproduct-ingredients/:id",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("PRODUCT", "edit"),
   ProductIngredients.updateProductIngredients,
 );
 router.delete(
   "/deleteproduct-ingredients/:id",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("PRODUCT", "delete"),
   ProductIngredients.deleteProductIngredients,
 );
 
 router.post(
   "/createproduct-ai-tags",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("PRODUCT", "create"),
   ProductAiTags.createProductAiTags,
 );
-router.get("/getproduct-ai-tags", AuthAdmin, ProductAiTags.getAllProductAiTags);
+router.get("/getproduct-ai-tags", AuthAdmin, CheckAdminPermission("PRODUCT", "view"), ProductAiTags.getAllProductAiTags);
 router.put(
   "/updateproduct-ai-tags/:productId",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("PRODUCT", "edit"),
   ProductAiTags.updateProductAiTags,
 );
 router.delete(
   "/deleteproduct-ai-tags/:productId",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("PRODUCT", "delete"),
   ProductAiTags.deleteProductAiTags,
 );
 
-router.get("/get-inventory", AuthAdmin, InventoryController.getInventory);
+router.get("/get-inventory", AuthAdmin, CheckAdminPermission("INVENTORY", "view"), InventoryController.getInventory);
 router.get(
   "/get-inventory/:id",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("INVENTORY", "view"),
   InventoryController.getInventoryById,
 );
-router.post("/receive-stock", AuthAdmin, InventoryController.receiveStock);
+router.post("/receive-stock", AuthAdmin, CheckAdminPermission("INVENTORY", "create"), InventoryController.receiveStock);
 router.put(
   "/update-inventory/:id",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("INVENTORY", "edit"),
   InventoryController.updateInventory,
 );
 router.delete(
   "/delete-inventory/:id",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("INVENTORY", "delete"),
   InventoryController.deleteInventory,
 );
-router.post("/adjust-stock", AuthAdmin, InventoryController.adjustStock);
+router.post("/adjust-stock", AuthAdmin, CheckAdminPermission("INVENTORY", "edit"), InventoryController.adjustStock);
 router.get(
   "/get-adjustment-logs",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("INVENTORY", "view"),
   InventoryController.getAdjustmentLogs,
 );
 
 router.get(
   "/warehouse/get-warehouses",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("WAREHOUSE", "view"),
   WarehouseController.getWarehouses,
 );
 router.get(
   "/warehouse/get-warehouse/:id",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("WAREHOUSE", "view"),
   WarehouseController.getWarehouseById,
 );
 router.post(
   "/warehouse/create-warehouse",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("WAREHOUSE", "create"),
   WarehouseController.createWarehouse,
 );
 router.put(
   "/warehouse/update-warehouse/:id",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("WAREHOUSE", "edit"),
   WarehouseController.updateWarehouse,
 );
 router.put(
   "/warehouse/set-default/:id",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("WAREHOUSE", "edit"),
   WarehouseController.setDefaultWarehouse,
 );
 router.delete(
   "/warehouse/delete-warehouse/:id",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("WAREHOUSE", "delete"),
   WarehouseController.deleteWarehouse,
 );
 
-router.get("/get-modules", AuthAdmin, SubAdminController.getModules);
-router.get("/view-admin", AuthAdmin, SubAdminController.viewAdmins);
-router.get("/get-admin/:id", AuthAdmin, SubAdminController.getAdminById);
-router.put("/update-admin/:id", AuthAdmin, SubAdminController.updateAdmin);
-router.delete("/delete-admin/:id", AuthAdmin, SubAdminController.deleteAdmin);
+router.post("/create-admin", AuthAdmin, requireAdminRole(), SubAdminController.createAdmin);
+router.get("/get-modules", AuthAdmin, requireAdminRole(), SubAdminController.getModules);
+router.get("/view-admin", AuthAdmin, requireAdminRole(), SubAdminController.viewAdmins);
+router.get("/get-admin/:id", AuthAdmin, requireAdminRole(), SubAdminController.getAdminById);
+router.put("/update-admin/:id", AuthAdmin, requireAdminRole(), SubAdminController.updateAdmin);
+router.delete("/delete-admin/:id", AuthAdmin, requireAdminRole(), SubAdminController.deleteAdmin);
 
-router.get("/get-stock-movements", stockAdjustmentController.getStockMovements);
+router.get("/get-stock-movements", AuthAdmin, CheckAdminPermission("INVENTORY", "view"), stockAdjustmentController.getStockMovements);
 
-router.get("/get-expiry-batches", expiryController.getExpiryBatches);
-router.get("/get-expiry-summary", expiryController.getExpirySummary);
-router.put("/mark-batch-expired/:id", expiryController.markBatchExpired);
+router.get("/get-expiry-batches", AuthAdmin, CheckAdminPermission("INVENTORY", "view"), expiryController.getExpiryBatches);
+router.get("/get-expiry-summary", AuthAdmin, CheckAdminPermission("INVENTORY", "view"), expiryController.getExpirySummary);
+router.put("/mark-batch-expired/:id", AuthAdmin, CheckAdminPermission("INVENTORY", "edit"), expiryController.markBatchExpired);
 
-router.get("/orders/get-orders", AuthAdmin, OrderController.getOrders);
-router.get("/orders/get-order/:id", AuthAdmin, OrderController.getOrder);
-router.post("/orders/confirm/:id", AuthAdmin, OrderController.confirmOrder);
-router.post("/orders/pack/:id", AuthAdmin, OrderController.packOrder);
+router.get("/orders/get-orders", AuthAdmin, CheckAdminPermission("ORDERS", "view"), OrderController.getOrders);
+router.get("/orders/get-order/:id", AuthAdmin, CheckAdminPermission("ORDERS", "view"), OrderController.getOrder);
+router.post("/orders/confirm/:id", AuthAdmin, CheckAdminPermission("ORDERS", "edit"), OrderController.confirmOrder);
+router.post("/orders/pack/:id", AuthAdmin, CheckAdminPermission("ORDERS", "edit"), OrderController.packOrder);
 router.post(
   "/orders/create-shipment/:id",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("ORDERS", "edit"),
   OrderController.createShipment,
 );
-router.post("/orders/deliver/:id", AuthAdmin, OrderController.deliverOrder);
-router.post("/orders/cancel/:id", AuthAdmin, OrderController.cancelOrder);
-router.post("/orders/add-note/:id", AuthAdmin, OrderController.addOrderNote);
-router.get("/orders/invoice/:id", AuthAdmin, OrderController.getOrderInvoice);
+router.post("/orders/deliver/:id", AuthAdmin, CheckAdminPermission("ORDERS", "edit"), OrderController.deliverOrder);
+router.post("/orders/cancel/:id", AuthAdmin, CheckAdminPermission("ORDERS", "edit"), OrderController.cancelOrder);
+router.post("/orders/add-note/:id", AuthAdmin, CheckAdminPermission("ORDERS", "edit"), OrderController.addOrderNote);
+router.get("/orders/invoice/:id", AuthAdmin, CheckAdminPermission("ORDERS", "view"), OrderController.getOrderInvoice);
 router.get(
   "/orders/packing-slip/:id",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("ORDERS", "view"),
   OrderController.getPackingSlip,
 );
 
-router.get("/get-returns", AuthAdmin, ReturnController.getReturns);
-router.get("/get-return/:id", AuthAdmin, ReturnController.getReturn);
-router.put("/approve-return/:id", AuthAdmin, ReturnController.approveReturn);
-router.put("/reject-return/:id", AuthAdmin, ReturnController.rejectReturn);
+router.get("/get-returns", AuthAdmin, CheckAdminPermission("RETURNS", "view"), ReturnController.getReturns);
+router.get("/get-return/:id", AuthAdmin, CheckAdminPermission("RETURNS", "view"), ReturnController.getReturn);
+router.put("/approve-return/:id", AuthAdmin, CheckAdminPermission("RETURNS", "edit"), ReturnController.approveReturn);
+router.put("/reject-return/:id", AuthAdmin, CheckAdminPermission("RETURNS", "edit"), ReturnController.rejectReturn);
 router.post(
   "/schedule-return-pickup/:id",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("RETURNS", "edit"),
   ReturnController.scheduleReturnPickup,
 );
-router.put("/receive-return/:id", AuthAdmin, ReturnController.receiveReturn);
+router.put("/receive-return/:id", AuthAdmin, CheckAdminPermission("RETURNS", "edit"), ReturnController.receiveReturn);
 router.post(
   "/issue-return-refund/:id",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("RETURNS", "edit"),
   ReturnController.issueReturnRefund,
 );
 
-router.get("/payments", AuthAdmin, PaymentController.getPayments);
-router.get("/payments/:id", AuthAdmin, PaymentController.getPaymentById);
-router.get("/refunds", AuthAdmin, PaymentController.getRefunds);
-router.get("/settlements", AuthAdmin, PaymentController.getSettlements);
-router.post("/settlements/sync", AuthAdmin, PaymentController.syncSettlements);
-router.get("/failed-payments", AuthAdmin, PaymentController.getFailedPayments);
+router.get("/payments", AuthAdmin, CheckAdminPermission("PAYMENTS", "view"), PaymentController.getPayments);
+router.get("/payments/:id", AuthAdmin, CheckAdminPermission("PAYMENTS", "view"), PaymentController.getPaymentById);
+router.get("/refunds", AuthAdmin, CheckAdminPermission("PAYMENTS", "view"), PaymentController.getRefunds);
+router.get("/settlements", AuthAdmin, CheckAdminPermission("PAYMENTS", "view"), PaymentController.getSettlements);
+router.post("/settlements/sync", AuthAdmin, CheckAdminPermission("PAYMENTS", "edit"), PaymentController.syncSettlements);
+router.get("/failed-payments", AuthAdmin, CheckAdminPermission("PAYMENTS", "view"), PaymentController.getFailedPayments);
 
 router.get(
   "/customers/privacy/download/:token",
   CustomerController.downloadExport,
 );
-router.get("/customers", AuthAdmin, CustomerController.getCustomers);
-router.get("/customers/:id", AuthAdmin, CustomerController.getCustomerById);
+router.get("/customers", AuthAdmin, CheckAdminPermission("CUSTOMERS", "view"), CustomerController.getCustomers);
+router.get("/customers/:id", AuthAdmin, CheckAdminPermission("CUSTOMERS", "view"), CustomerController.getCustomerById);
 router.post(
   "/customers/:id/block",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("CUSTOMERS", "edit"),
   CustomerController.blockCustomer,
 );
 router.post(
   "/customers/:id/unblock",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("CUSTOMERS", "edit"),
   CustomerController.unblockCustomer,
 );
 router.post(
   "/customers/:id/reset-password",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("CUSTOMERS", "edit"),
   CustomerController.sendResetPasswordLink,
 );
-router.post("/customers/:id/notes", AuthAdmin, CustomerController.addNote);
-router.put("/customers/:id/tags", AuthAdmin, CustomerController.updateTags);
+router.post("/customers/:id/notes", AuthAdmin, CheckAdminPermission("CUSTOMERS", "edit"), CustomerController.addNote);
+router.put("/customers/:id/tags", AuthAdmin, CheckAdminPermission("CUSTOMERS", "edit"), CustomerController.updateTags);
 router.post(
   "/customers/:id/privacy/export",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("CUSTOMERS", "export"),
   CustomerController.requestDataExport,
 );
 router.get(
   "/customers/privacy/export/:requestId/status",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("CUSTOMERS", "view"),
   CustomerController.getDataExportStatus,
 );
 router.post(
   "/customers/:id/privacy/delete",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("CUSTOMERS", "delete"),
   CustomerController.requestAccountDeletion,
 );
 
-router.get("/reviews", AuthAdmin, ReviewController.getAllReviews);
-router.get("/reviews/:id", AuthAdmin, ReviewController.getSingleReview);
-router.patch("/reviews/approve/:id", AuthAdmin, ReviewController.approveReview);
-router.patch("/reviews/reject/:id", AuthAdmin, ReviewController.rejectReview);
-router.post("/reviews/reply/:id", AuthAdmin, ReviewController.replyToReview);
-router.patch("/reviews/feature/:id", AuthAdmin, ReviewController.featureReview);
-router.delete("/reviews/:id", AuthAdmin, ReviewController.deleteReview);
+router.get("/reviews", AuthAdmin, CheckAdminPermission("REVIEWS", "view"), ReviewController.getAllReviews);
+router.get("/reviews/:id", AuthAdmin, CheckAdminPermission("REVIEWS", "view"), ReviewController.getSingleReview);
+router.patch("/reviews/approve/:id", AuthAdmin, CheckAdminPermission("REVIEWS", "edit"), ReviewController.approveReview);
+router.patch("/reviews/reject/:id", AuthAdmin, CheckAdminPermission("REVIEWS", "edit"), ReviewController.rejectReview);
+router.post("/reviews/reply/:id", AuthAdmin, CheckAdminPermission("REVIEWS", "edit"), ReviewController.replyToReview);
+router.patch("/reviews/feature/:id", AuthAdmin, CheckAdminPermission("REVIEWS", "edit"), ReviewController.featureReview);
+router.delete("/reviews/:id", AuthAdmin, CheckAdminPermission("REVIEWS", "delete"), ReviewController.deleteReview);
 
 router.get(
   "/marketing/coupons",
@@ -895,12 +900,12 @@ router.get(
   MarketingController.getReferrals,
 );
 
-router.get("/landing-page", AuthAdmin, ContentController.getLandingPage);
-router.put("/landing-page", AuthAdmin, ContentController.updateLandingPage);
-router.get("/get-banners", AuthAdmin, ContentController.getBanners);
+router.get("/landing-page", AuthAdmin, CheckAdminPermission("CMS", "view"), ContentController.getLandingPage);
+router.put("/landing-page", AuthAdmin, CheckAdminPermission("CMS", "edit"), ContentController.updateLandingPage);
+router.get("/get-banners", AuthAdmin, CheckAdminPermission("CMS", "view"), ContentController.getBanners);
 router.post(
   "/create-banner",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("CMS", "create"),
   cmsUploads.fields([
     { name: "desktopImage", maxCount: 1 },
     { name: "mobileImage", maxCount: 1 },
@@ -909,46 +914,46 @@ router.post(
 );
 router.put(
   "/update-banner/:id",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("CMS", "edit"),
   cmsUploads.fields([
     { name: "desktopImage", maxCount: 1 },
     { name: "mobileImage", maxCount: 1 },
   ]),
   ContentController.updateBanner,
 );
-router.delete("/delete-banner/:id", AuthAdmin, ContentController.deleteBanner);
-router.get("/get-blogs", AuthAdmin, ContentController.getBlogs);
-router.get("/get-blog/:id", AuthAdmin, ContentController.getSingleBlog);
+router.delete("/delete-banner/:id", AuthAdmin, CheckAdminPermission("CMS", "delete"), ContentController.deleteBanner);
+router.get("/get-blogs", AuthAdmin, CheckAdminPermission("CMS", "view"), ContentController.getBlogs);
+router.get("/get-blog/:id", AuthAdmin, CheckAdminPermission("CMS", "view"), ContentController.getSingleBlog);
 router.post(
   "/create-blog",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("CMS", "create"),
   cmsUploads.single("coverImage"),
   ContentController.createBlog,
 );
 router.put(
   "/update-blog/:id",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("CMS", "edit"),
   cmsUploads.single("coverImage"),
   ContentController.updateBlog,
 );
-router.delete("/delete-blog/:id", AuthAdmin, ContentController.deleteBlog);
-router.get("/get-pages", AuthAdmin, ContentController.getStaticPages);
-router.get("/get-page/:id", AuthAdmin, ContentController.getSingleStaticPage);
-router.post("/create-page", AuthAdmin, ContentController.createStaticPage);
-router.put("/update-page/:id", AuthAdmin, ContentController.updateStaticPage);
+router.delete("/delete-blog/:id", AuthAdmin, CheckAdminPermission("CMS", "delete"), ContentController.deleteBlog);
+router.get("/get-pages", AuthAdmin, CheckAdminPermission("CMS", "view"), ContentController.getStaticPages);
+router.get("/get-page/:id", AuthAdmin, CheckAdminPermission("CMS", "view"), ContentController.getSingleStaticPage);
+router.post("/create-page", AuthAdmin, CheckAdminPermission("CMS", "create"), ContentController.createStaticPage);
+router.put("/update-page/:id", AuthAdmin, CheckAdminPermission("CMS", "edit"), ContentController.updateStaticPage);
 router.delete(
   "/delete-page/:id",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("CMS", "delete"),
   ContentController.deleteStaticPage,
 );
-router.get("/get-media", AuthAdmin, ContentController.getMedia);
+router.get("/get-media", AuthAdmin, CheckAdminPermission("CMS", "view"), ContentController.getMedia);
 router.post(
   "/upload-media",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("CMS", "create"),
   cmsUploads.single("image"),
   ContentController.uploadMedia,
 );
-router.delete("/delete-media/:id", AuthAdmin, ContentController.deleteMedia);
+router.delete("/delete-media/:id", AuthAdmin, CheckAdminPermission("CMS", "delete"), ContentController.deleteMedia);
 
 /* -------------------------------------------------------
    NOTIFICATION MANAGEMENT
@@ -956,76 +961,76 @@ router.delete("/delete-media/:id", AuthAdmin, ContentController.deleteMedia);
 
 router.get(
   "/notifications/templates",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("NOTIFICATIONS", "view"),
   notificationController.getTemplates,
 );
 router.get(
   "/notifications/templates/:id",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("NOTIFICATIONS", "view"),
   notificationController.getTemplateById,
 );
 router.post(
   "/notifications/templates",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("NOTIFICATIONS", "edit"),
   notificationController.createTemplate,
 );
 router.put(
   "/notifications/templates/:id",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("NOTIFICATIONS", "edit"),
   notificationController.updateTemplate,
 );
 
 router.patch(
   "/notifications/templates/:id/status",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("NOTIFICATIONS", "edit"),
   notificationController.toggleTemplateStatus,
 );
 
 router.delete(
   "/notifications/templates/:id",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("NOTIFICATIONS", "delete"),
   notificationController.deleteTemplate,
 );
 
 router.get(
   "/notifications/logs",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("NOTIFICATIONS", "view"),
   notificationController.getDeliveryLogs,
 );
 router.post(
   "/notifications/send-test",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("NOTIFICATIONS", "edit"),
   notificationController.sendTestNotification,
 );
 router.get(
   "/notifications/stats",
-  AuthAdmin,
+  AuthAdmin, CheckAdminPermission("NOTIFICATIONS", "view"),
   notificationController.getNotificationStats,
 );
 
-router.get("/sales", AuthAdmin, ReportsController.getSalesReport);
-router.get("/products", AuthAdmin, ReportsController.getProductsReport);
-router.get("/customers", AuthAdmin, ReportsController.getCustomersReport);
-router.get("/ai", AuthAdmin, ReportsController.getAIReport);
-router.get("/marketing", AuthAdmin, ReportsController.getMarketingReport);
-router.get("/gst", AuthAdmin, ReportsController.getGSTReport);
+router.get("/reports/sales", AuthAdmin, CheckAdminPermission("REPORTS", "view"), ReportsController.getSalesReport);
+router.get("/reports/products", AuthAdmin, CheckAdminPermission("REPORTS", "view"), ReportsController.getProductsReport);
+router.get("/reports/customers", AuthAdmin, CheckAdminPermission("REPORTS", "view"), ReportsController.getCustomersReport);
+router.get("/reports/ai", AuthAdmin, CheckAdminPermission("REPORTS", "view"), ReportsController.getAIReport);
+router.get("/reports/marketing", AuthAdmin, CheckAdminPermission("REPORTS", "view"), ReportsController.getMarketingReport);
+router.get("/reports/gst", AuthAdmin, CheckAdminPermission("REPORTS", "view"), ReportsController.getGSTReport);
 
 // Get all settings
-router.get("/settings/get-settings", adminAuth, SettingsController.getSettings);
+router.get("/settings/get-settings", adminAuth, CheckAdminPermission("SETTINGS", "view"), SettingsController.getSettings);
 router.put(
   "/settings/update-settings",
-  adminAuth,
+  adminAuth, CheckAdminPermission("SETTINGS", "edit"),
   SettingsController.updateSettings,
 );
 router.post(
   "/settings/upload-logo",
-  adminAuth,
+  adminAuth, CheckAdminPermission("SETTINGS", "edit"),
   uploads.single("logo"),
   SettingsController.uploadLogo,
 );
 router.post(
   "/settings/test-connection",
-  adminAuth,
+  adminAuth, CheckAdminPermission("SETTINGS", "edit"),
   SettingsController.testConnection,
 );
 
@@ -1045,14 +1050,14 @@ router.post(
 // Get all audit logs with filters and pagination
 router.get(
   "/audit-logs",
-  adminAuth,
+  adminAuth, CheckAdminPermission("AUDIT_LOG", "view"),
   AuditLogController.getAuditLogs
 );
 
 // Get individual audit log details
 router.get(
   "/audit-logs/:id",
-  adminAuth,
+  adminAuth, CheckAdminPermission("AUDIT_LOG", "view"),
   AuditLogController.getAuditLogById
 );
 

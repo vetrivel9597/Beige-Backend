@@ -1,5 +1,6 @@
 const mongoose = require("mongoose");
 const ProductModel = require("../../models/Product");
+const ProductVariant = require("../../models/ProductVariant");
 const ProductAiTagsModel = require("../../models/ProductAiTags");
 
 const isValidObjectId = (id) => mongoose.Types.ObjectId.isValid(id);
@@ -16,7 +17,8 @@ const normalizeArray = (value) => {
 const getProductType = (product) =>
   normalizeString(product?.type || product?.productType);
 
-const validatePayload = (body, productType) => {
+const validatePayload = async (body, product) => {
+  const productType = getProductType(product);
   if (!["SKIN_CARE", "BEAUTY"].includes(productType)) {
     return "Invalid product type. Only SKIN_CARE and BEAUTY are supported";
   }
@@ -81,11 +83,17 @@ const validatePayload = (body, productType) => {
     return "Please select at least one skin type";
   }
 
-  if (
-    productType === "BEAUTY" &&
-    !body.beauty?.productRole?.trim()
-  ) {
-    return "Please select a product role";
+  if (body.includeInAIRecommendations !== false) {
+    if (productType === "SKIN_CARE" && !body.concerns?.length) {
+      return "Add a concern before including this product in AI recommendations";
+    }
+    if (productType === "BEAUTY") {
+      if (!normalizeString(body.beauty?.productRole)) return "Please select a product role";
+      const shade = await ProductVariant.exists({
+        productId: product._id, variantType: "SHADE", "shadeProfile.hex": { $exists: true },
+      });
+      if (!shade) return "Add a swatch in the shade library before including this product in AI recommendations";
+    }
   }
 
   return null;
@@ -186,10 +194,7 @@ exports.createProductAiTags = async (req, res) => {
       });
     }
 
-    const validationError = validatePayload(
-      req.body,
-      actualProductType
-    );
+    const validationError = await validatePayload(req.body, product);
 
     if (validationError) {
       return res.status(400).json({
@@ -293,10 +298,7 @@ exports.updateProductAiTags = async (req, res) => {
       });
     }
 
-    const validationError = validatePayload(
-      req.body,
-      actualProductType
-    );
+    const validationError = await validatePayload(req.body, product);
 
     if (validationError) {
       return res.status(400).json({
