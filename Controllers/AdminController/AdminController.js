@@ -1,4 +1,5 @@
 
+const adminMfa = require("../../services/adminMfa");
 const AdminModel = require("../../models/adminModule");
 const bcrypt = require("bcryptjs");
 const CryptoJS = require("crypto-js");
@@ -40,6 +41,8 @@ const generateToken = (admin) => {
   return jwt.sign(
     {
       adminId: admin._id,
+      purpose: "admin-session",
+      mfa: true,
       email: admin.email,
       sessionVersion: admin.sessionVersion || 0,
     },
@@ -201,70 +204,54 @@ exports.adminRegister = async (req, res) => {
   }
 };
 
-exports.adminLogin = async (req, res) => {
+exports.adminLogin = async (req, res, next) => {
   try {
-    const { email, password } = req.body;
-
+    const { email, password } = req.body || {};
     const normalizedEmail = normalizeEmail(email);
-
-    if (!normalizedEmail || !password) {
-      return res.status(400).json({
-        status: false,
-        message: "Email and password are required",
-      });
+    if (!normalizedEmail || typeof password !== "string" || !password) {
+      return res.status(400).json({ status: false, message: "Email and password are required" });
     }
 
-    const admin = await AdminModel.findOne({
-      email: normalizedEmail,
-    }).select("+password");
-
-    if (!admin) {
-      return res.status(401).json({
-        status: false,
-        message: "Invalid email or password",
-      });
+    const admin = await AdminModel.findOne({ email: normalizedEmail }).select("+password +mfaSecret");
+    if (!admin || admin.status !== "ACTIVE" || admin.isDeleted || !(await verifyPassword(password, admin.password))) {
+      return res.status(401).json({ status: false, message: "Invalid email or password" });
     }
 
-    if (admin.status !== "ACTIVE" || admin.isDeleted) {
-      return res.status(403).json({
-        status: false,
-        message: "Your admin account is inactive",
-      });
+    if (!admin.password.startsWith("$2")) {
+      const migrated = await bcrypt.hash(password, 12);
+      // Guard against a password reset taking place during the first-factor check.
+      const result = await AdminModel.updateOne({ _id: admin._id, password: admin.password }, { $set: { password: migrated } });
+      if (!result.matchedCount) return res.status(401).json({ status: false, message: "Sign in again." });
     }
 
-    if (!(await verifyPassword(password, admin.password))) {
-      return res.status(401).json({
-        status: false,
-        message: "Invalid email or password",
-      });
-    }
+    const verification = await adminMfa.begin(admin, (to, code) => transporter.sendMail({
+      from: process.env.SMTP_FROM,
+      to,
+      subject: "Beige admin authenticator setup",
+      text: `Your Beige admin setup code is ${code}. It expires in 10 minutes. If you did not sign in, ignore this message.`,
+    }));
+    return res.status(202).set("Cache-Control", "no-store").json({ status: true, verification });
+  } catch (error) {
+    return next(error);
+  }
+};
 
-    if (!admin.password.startsWith("$2")) admin.password = await bcrypt.hash(password, 12);
-    admin.sessionVersion = (admin.sessionVersion || 0) + 1;
+exports.verifyAdminLogin = async (req, res, next) => {
+  try {
+    const { token, code } = req.body || {};
+    const result = await adminMfa.advance(token, code);
+    res.set("Cache-Control", "no-store");
+    if (!result.admin) return res.json({ status: true, verification: { token, ...result } });
 
-    await admin.save();
-
-    const token = generateToken(admin);
-
-    res.cookie("admin_auth_token", token, cookieOptions);
-
-    return res.status(200).json({
+    const { admin, recoveryCodes } = result;
+    res.cookie("admin_auth_token", generateToken(admin), cookieOptions);
+    return res.json({
       status: true,
-      message: "Admin login successful",
-      data: {
-        id: admin._id,
-        name: admin.name,
-        email: admin.email,
-        role: admin.role,
-      },
+      data: { id: admin.id, name: admin.name, email: admin.email, role: admin.role },
+      recoveryCodes,
     });
   } catch (error) {
-    console.error("Admin Login Error:", error);
-
-    return res.status(500).json({
-      status: false,
-      message: "Internal server error",
-    });
+    return next(error);
   }
 };
 

@@ -412,6 +412,7 @@ router.get(
 
 router.post("/admin-register", AuthAdmin, requireAdminRole(), Auth.adminRegister);
 router.post("/admin-login", Auth.adminLogin);
+router.post("/admin-login/verify", Auth.verifyAdminLogin);
 router.post("/admin-forget-password", Auth.adminForgetPassword);
 router.post("/admin-verify-otp", Auth.adminVerifyOtp);
 router.post("/admin-reset-password", Auth.adminResetPassword);

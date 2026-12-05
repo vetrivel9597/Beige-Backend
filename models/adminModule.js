@@ -69,6 +69,9 @@ const AdminSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    mfaSecret: { type: String, select: false },
+    mfaLastStep: { type: Number, select: false },
+    mfaRecoveryHashes: { type: [String], select: false, default: [] },
     resetOtp: {
       type: String,
       select: false,

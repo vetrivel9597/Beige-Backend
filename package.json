@@ -46,6 +46,7 @@
     "nodemailer-express-handlebars": "^6.1.2",
     "nodemon": "^3.1.4",
     "openai": "^6.49.0",
+    "otpauth": "9.4.1",
     "pdf-lib": "^1.17.1",
     "pdfkit": "^0.15.0",
     "razorpay": "^2.9.4",

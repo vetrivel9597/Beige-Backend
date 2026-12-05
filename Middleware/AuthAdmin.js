@@ -14,6 +14,9 @@ const adminAuth = async (req, res, next) => {
     }
 
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    if (decoded.purpose !== "admin-session" || decoded.mfa !== true || !decoded.adminId) {
+      return res.status(401).json({ status: false, message: "Sign in with your authenticator to continue." });
+    }
 
     const admin = await AdminModel.findById(decoded.adminId);
 

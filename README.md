@@ -12,3 +12,7 @@ The Express API uses MongoDB and runs independently of the storefront and admin 
 The backend also serves a built storefront if one is available. With the storefront checkout at `../Beige`, run `npm run build:client`. Set `STOREFRONT_BUILD_DIR` to use a different build directory.
 
 For AI analysis, run Ollama with the model set in `OLLAMA_MODEL` (default `qwen3-vl:2b-instruct`). `OLLAMA_URL` defaults to `http://localhost:11434`.
+
+## Staff sign-in
+
+New and existing staff set up a time-based authenticator on their next sign-in. The API uses the configured SMTP service to send an enrollment code. After confirming the authenticator, staff receive one-time recovery codes. Existing admin sessions need a fresh sign-in after this change.
