@@ -1,3 +1,4 @@
+const { addProductsToCart } = require("../services/cartProducts");
 const { getCatalogMetadata } = require("../services/catalogMetadata");
 const { priceCart } = require("../utils/cartPricing");
 const mongoose = require('mongoose');
@@ -3241,78 +3242,20 @@ const cart = async (req, res) => {
     }
 
     if (type === "post") {
-      if (!productid) {
-        return res.status(400).json({
-          status: false,
-          message: "Product ID is required"
-        });
+      const productQuantity = Number(quantity ?? 1);
+      if (typeof productid !== "string" || !ObjectId.isValid(productid) ||
+          !Number.isSafeInteger(productQuantity) || productQuantity < 1) {
+        return res.status(400).json({ status: false, message: "A valid product ID and quantity are required." });
       }
-
-      const productQuantity = Number(quantity || 1);
-
-      if (!Number.isInteger(productQuantity) || productQuantity < 1) {
-        return res.status(400).json({
-          status: false,
-          message: "Quantity must be a valid positive number"
-        });
-      }
-
-      if (!ObjectId.isValid(productid)) {
-        return res.status(400).json({ status: false, message: "Invalid product ID." });
-      }
-      const product = await Product.findOne({ _id: productid, productStatus: 1 }).select("quantity");
-      if (!product || Number(product.quantity) < productQuantity) {
-        return res.status(409).json({ status: false, message: "That quantity is unavailable." });
-      }
-
-      let existCart = await Usercart.findOne({ userid });
-
-      if (!existCart) {
-        existCart = new Usercart({
-          userid,
-          product: [
-            {
-              productid,
-              quantity: String(productQuantity)
-            }
-          ]
-        });
-
-        await existCart.save();
-
-        return res.status(201).json({
-          status: true,
-          data: existCart,
-          message: "Product added to cart successfully"
-        });
-      }
-
-      const existProduct = existCart.product.find(
-        (item) => item.productid.toString() === productid
+      const { cart, created } = await addProductsToCart(
+        userid, new Map([[String(new ObjectId(productid)), productQuantity]])
       );
-
-      if (existProduct) {
-        const nextQuantity = Number(existProduct.quantity) + productQuantity;
-        if (nextQuantity > Number(product.quantity)) {
-          return res.status(409).json({ status: false, message: "That quantity is unavailable." });
-        }
-        existProduct.quantity = String(nextQuantity);
-      } else {
-        existCart.product.push({
-          productid,
-          quantity: String(productQuantity)
-        });
-      }
-
-      await existCart.save();
-
-      return res.status(200).json({
+      return res.status(created ? 201 : 200).json({
         status: true,
-        data: existCart,
-        message: "Product added to cart successfully"
+        data: cart,
+        message: "Product added to cart successfully",
       });
     }
-
 
     if (type === "update") {
       const q = Number(quantity);
@@ -3373,12 +3316,12 @@ const cart = async (req, res) => {
     });
 
   } catch (error) {
-    console.error('Failed to cart:', error);
-
-    return res.status(500).json({
-      status: false,
-      message: error.message
-    });
+    if (error.name === "VersionError") {
+      return res.status(409).json({ status: false, message: "Your bag changed. Please refresh and try again." });
+    }
+    if (error.status) return res.status(error.status).json({ status: false, message: error.message });
+    console.error("Cart update failed:", error);
+    return res.status(500).json({ status: false, message: "Unable to update your bag." });
   }
 };
 

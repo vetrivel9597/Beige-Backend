@@ -1,3 +1,4 @@
+const LookRecipes = require("../Controllers/LookRecipesController");
 const express = require("express");
 const router = express.Router();
 const adminControllers = require("../Controllers/adminController");
@@ -592,6 +593,10 @@ router.delete(
   AuthAdmin, CheckAdminPermission("PRODUCT", "delete"),
   ProductVariant.deleteProductVariant,
 );
+
+router.get("/look-recipes", AuthAdmin, CheckAdminPermission("LOOK_AI", "view"), LookRecipes.adminList);
+router.post("/look-recipes", AuthAdmin, CheckAdminPermission("LOOK_AI", "create"), LookRecipes.save);
+router.put("/look-recipes/:id", AuthAdmin, CheckAdminPermission("LOOK_AI", "edit"), LookRecipes.save);
 
 router.get("/shades", AuthAdmin, CheckAdminPermission("SHADES", "view"), ShadeController.list);
 router.put("/shades/:id", AuthAdmin, CheckAdminPermission("SHADES", "edit"), ShadeController.update);

@@ -1,3 +1,4 @@
+const LookRecipes = require("../Controllers/LookRecipesController");
 var express = require("express");
 var router = express.Router();
 const Userroute = require("../Controllers/UserController");
@@ -192,6 +193,8 @@ router.post('/api/account/deletion-request', userauth, async (req, res, next) =>
     return res.json({ status: true, request });
   } catch (error) { return next(error); }
 });
+router.get('/api/ai/look-recipes', LookRecipes.publicList);
+router.post('/api/ai/look-recipes/:slug/kit', userauth, LookRecipes.addKit);
 router.get('/api/ai/shades', StorefrontShades.list);
 router.get('/api/ai/analyses', userauth, aiAnalysisController.list);
 router.delete('/api/ai/analyses', userauth, aiAnalysisController.removeAll);

@@ -1,5 +1,4 @@
 const mongoose = require('mongoose');
-const Coupon = require('./Coupon');
 
 const UsercartSchema = new mongoose.Schema({
     userid: {
@@ -31,7 +30,5 @@ const UsercartSchema = new mongoose.Schema({
         type: Date,
         default: Date.now
     }
-});
-
-// const Usercart = mongoose.model("Usercart", UsercartSchema);
+}, { optimisticConcurrency: true });
 module.exports = mongoose.model("Usercart", UsercartSchema);
