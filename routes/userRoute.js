@@ -195,6 +195,7 @@ router.post('/api/account/deletion-request', userauth, async (req, res, next) =>
 router.get('/api/ai/shades', StorefrontShades.list);
 router.get('/api/ai/analyses', userauth, aiAnalysisController.list);
 router.delete('/api/ai/analyses', userauth, aiAnalysisController.removeAll);
+router.post('/api/ai/analyses/:id/feedback', userauth, aiAnalysisController.submitFeedback);
 
 router.get('/', Userroute.homepage);
 router.get('/Userroute', Userroute.homepage);

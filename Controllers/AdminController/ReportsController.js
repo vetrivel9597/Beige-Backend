@@ -371,22 +371,30 @@ exports.getCustomersReport = async (req, res) => {
 exports.getAIReport = async (req, res) => {
   try {
     const scans = await AIAnalysis.find(getDateQuery(req, ["createdAt"]))
-      .select("mode analysis.skinAnalysis.visibleConcerns makeup.foundationAnalysis.suitability createdAt")
+      .select("mode analysis.skinAnalysis.visibleConcerns makeup.foundationAnalysis.suitability createdAt feedback.assessment")
       .sort({ createdAt: -1 })
       .lean();
     const totalScans = scans.filter((scan) => scan.mode === "skin").length;
-    const rows = scans.map((scan) => ({
-      type: scan.mode === "skin" ? "SKINAI" : "LOOKAI",
-      reference: String(scan._id),
-      date: getDateLabel(scan.createdAt),
-      concern: scan.mode === "skin"
-        ? (scan.analysis?.skinAnalysis?.visibleConcerns || []).map(({ concern }) => concern).join(", ")
-        : scan.makeup?.foundationAnalysis?.suitability || "",
-      status: "COMPLETED",
-    }));
+    const isFlagged = (scan) => ["INACCURATE", "SAFETY_CONCERN"].includes(scan.feedback?.assessment);
+    const rows = scans.map((scan) => {
+      const concerns = scan.analysis?.skinAnalysis?.visibleConcerns;
+      const concernLabels = Array.isArray(concerns)
+        ? concerns.map((item) => item?.concern).filter((label) => typeof label === "string").join(", ")
+        : "";
+      return {
+        type: scan.mode === "skin" ? "SKINAI" : "LOOKAI",
+        reference: String(scan._id),
+        date: getDateLabel(scan.createdAt),
+        concern: scan.mode === "skin" ? concernLabels : scan.makeup?.foundationAnalysis?.suitability || "",
+        feedback: scan.feedback?.assessment || "",
+        status: isFlagged(scan) ? "FLAGGED" : "COMPLETED",
+      };
+    });
 
     return sendReport(res, {
       totalScans,
+      totalFeedback: scans.filter((scan) => scan.feedback?.assessment).length,
+      flaggedScans: scans.filter(isFlagged).length,
       totalLookSessions: scans.length - totalScans,
       totalAISessions: scans.length,
       completedSessions: scans.length,
