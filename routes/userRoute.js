@@ -234,6 +234,7 @@ router.get('/faq', async (req, res, next) => {
 router.get('/offers', Userroute.offerPage);
 router.get('/profile', userauth, Userroute.getProfile);
 router.get('/my-orders', userauth, Userroute.getuserorders);
+router.post('/api/v1/orders/:id/cancel', userauth, require('../services/orderCancellation').customerCancel);
 router.get('/my-address', userauth, Userroute.getAddresses);
 router.get('/cart', Userroute.viewcart);
 router.get('/shipping', async (req, res, next) => {

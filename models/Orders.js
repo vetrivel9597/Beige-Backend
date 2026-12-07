@@ -180,8 +180,10 @@ const OrderSchema = new Schema(
         "PROCESSING",
         "PACKED",
         "SHIPPED",
+        "OUT_FOR_DELIVERY",
         "DELIVERED",
         "CANCELLED",
+        "RTO",
       ],
       default: "PENDING",
       index: true,
@@ -296,6 +298,10 @@ const OrderSchema = new Schema(
     },
 
     refundDate: Date,
+    // Refund of a cancelled paid order (services/orderCancellation.js).
+    refundStatus: { type: String, enum: ["PROCESSING", "PENDING", "SUCCESS", "FAILED"] },
+    refundError: { type: String, default: "" },
+    gatewayRefundId: { type: String, default: "" },
 
     barcode: {
       type: String,

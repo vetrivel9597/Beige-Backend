@@ -1,5 +1,7 @@
 const { planOrderStock, applyOrderStock, recordAllocations } = require("../../services/orderStock");
 const mongoose = require("mongoose");
+const { cancelOrder: cancelOrderService, refundCancelledOrder, markReturnedToOrigin } = require("../../services/orderCancellation");
+const { notifyOrder } = require("../../services/customerNotify");
 const Order = require("../../models/Orders");
 const PaymentDetail = require("../../models/payment-details");
 
@@ -551,7 +553,7 @@ exports.getOrders = async (req, res) => {
                 {
                   $in: [
                     "$orderStatus",
-                    ["CONFIRMED", "PROCESSING", "PACKED", "SHIPPED"],
+                    ["CONFIRMED", "PROCESSING", "PACKED", "SHIPPED", "OUT_FOR_DELIVERY"],
                   ],
                 },
                 1,
@@ -934,7 +936,7 @@ exports.deliverOrder = async (req, res) => {
       return sendError(res, 404, "Order not found");
     }
 
-    if (order.orderStatus !== "SHIPPED") {
+    if (!["SHIPPED", "OUT_FOR_DELIVERY"].includes(order.orderStatus)) {
       return sendError(
         res,
         400,
@@ -983,56 +985,85 @@ exports.deliverOrder = async (req, res) => {
 
 exports.cancelOrder = async (req, res) => {
   try {
-    const { reason } = req.body;
-
-    if (!isValidId(req.params.id)) {
-      return sendError(res, 400, "Invalid order ID");
-    }
-
-    const order = await Order.findById(req.params.id);
-
-    if (!order) {
-      return sendError(res, 404, "Order not found");
-    }
-
-    if (["CANCELLED", "DELIVERED"].includes(order.orderStatus)) {
-      return sendError(
-        res,
-        400,
-        "This order cannot be cancelled"
-      );
-    }
-
-    const cancelledAt = new Date();
-
-    order.orderStatus = "CANCELLED";
-    order.productStatus = "CANCELLED";
-    order.deliveryStatus = "CANCELLED";
-    order.cancelReason = reason || "Cancelled by admin";
-    order.cancelledAt = cancelledAt;
-
-    order.statusHistory.push({
-      status: "CANCELLED",
-      comment: order.cancelReason,
-      changedBy: getAdminId(req),
-      changedAt: cancelledAt,
+    // Puts stock back and refunds paid online orders (Admin spec 3.1).
+    const { order, refund } = await cancelOrderService({
+      orderId: req.params.id, reason: req.body?.reason, actor: getAdminId(req),
     });
-
-    await order.save();
-
     const updatedOrder = await getOrderById(order._id);
-
+    const refundNote = !refund ? "" : refund.status === "FAILED"
+      ? ` The refund failed (${refund.error}); retry it from the order page.`
+      : ` A refund of ₹${refund.amount.toFixed(2)} has been ${refund.status === "SUCCESS" ? "completed" : "started"}.`;
     return res.status(200).json({
       status: true,
-      message: "Order cancelled successfully",
-      data: {
-        order: updatedOrder,
-      },
+      message: "Order cancelled successfully." + refundNote,
+      data: { order: updatedOrder, refund },
     });
   } catch (error) {
+    if (error.status) return sendError(res, error.status, error.message);
     console.error("Cancel order error:", error);
-
     return sendError(res, 500, "Failed to cancel order");
+  }
+};
+
+// Courier has the parcel on the last leg (Admin spec 3.1 statuses).
+exports.outForDelivery = async (req, res) => {
+  try {
+    if (!isValidId(req.params.id)) return sendError(res, 400, "Invalid order ID");
+    const now = new Date();
+    const order = await Order.findOneAndUpdate({ _id: req.params.id, orderStatus: "SHIPPED" }, {
+      $set: { orderStatus: "OUT_FOR_DELIVERY", productStatus: "OUT_FOR_DELIVERY", deliveryStatus: "OUT_FOR_DELIVERY" },
+      $push: { statusHistory: { status: "OUT_FOR_DELIVERY", comment: req.body?.comment || "Out for delivery", changedBy: getAdminId(req), changedAt: now } },
+    });
+    if (!order) return sendError(res, 400, "Only shipped orders can be marked out for delivery");
+    return res.json({ status: true, message: "Order marked out for delivery", data: { order: await getOrderById(order._id) } });
+  } catch (error) {
+    console.error("Out for delivery error:", error);
+    return sendError(res, 500, "Failed to update delivery status");
+  }
+};
+
+exports.returnToOrigin = async (req, res) => {
+  try {
+    const { order, refund } = await markReturnedToOrigin({ orderId: req.params.id, reason: req.body?.reason, actor: getAdminId(req) });
+    const refundNote = !refund ? "" : refund.status === "FAILED"
+      ? ` The refund failed (${refund.error}); retry it from the order page.`
+      : ` A refund of ₹${refund.amount.toFixed(2)} has been ${refund.status === "SUCCESS" ? "completed" : "started"}.`;
+    return res.json({ status: true, message: "Order marked as returned to origin; stock is back." + refundNote,
+      data: { order: await getOrderById(order._id), refund } });
+  } catch (error) {
+    if (error.status) return sendError(res, error.status, error.message);
+    console.error("RTO error:", error);
+    return sendError(res, 500, "Failed to mark the order as returned to origin");
+  }
+};
+
+// Sends the order confirmation email again (Admin spec 3.1 "resend confirmation").
+exports.resendConfirmation = async (req, res) => {
+  try {
+    if (!isValidId(req.params.id)) return sendError(res, 400, "Invalid order ID");
+    const order = await Order.findById(req.params.id).lean();
+    if (!order) return sendError(res, 404, "Order not found");
+    if (order.orderStatus === "CANCELLED") return sendError(res, 400, "This order is cancelled.");
+    const result = await notifyOrder("ORDER_CONFIRMED", order);
+    if (result.status !== "SENT") return sendError(res, result.status === "SKIPPED" ? 400 : 502, result.reason || "The email could not be sent.");
+    return res.json({ status: true, message: "Order confirmation sent again." });
+  } catch (error) {
+    console.error("Resend confirmation error:", error);
+    return sendError(res, 500, "Failed to resend the confirmation");
+  }
+};
+
+// Retries the refund of a cancelled paid order after a failure.
+exports.retryCancelRefund = async (req, res) => {
+  try {
+    if (!isValidId(req.params.id)) return sendError(res, 400, "Invalid order ID");
+    const refund = await refundCancelledOrder(req.params.id);
+    if (!refund) return sendError(res, 409, "This order has no refund waiting to be retried.");
+    if (refund.status === "FAILED") return sendError(res, 502, `Refund failed: ${refund.error}`);
+    return res.json({ status: true, message: "Refund started.", data: { refund, order: await getOrderById(req.params.id) } });
+  } catch (error) {
+    console.error("Retry refund error:", error);
+    return sendError(res, 500, "Failed to retry the refund");
   }
 };
 

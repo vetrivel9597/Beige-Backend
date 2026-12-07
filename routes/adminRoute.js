@@ -726,6 +726,10 @@ router.post(
 );
 router.post("/orders/deliver/:id", AuthAdmin, CheckAdminPermission("ORDERS", "edit"), OrderController.deliverOrder);
 router.post("/orders/cancel/:id", AuthAdmin, CheckAdminPermission("ORDERS", "edit"), OrderController.cancelOrder);
+router.post("/orders/out-for-delivery/:id", AuthAdmin, CheckAdminPermission("ORDERS", "edit"), OrderController.outForDelivery);
+router.post("/orders/rto/:id", AuthAdmin, CheckAdminPermission("ORDERS", "edit"), OrderController.returnToOrigin);
+router.post("/orders/:id/refund/retry", AuthAdmin, CheckAdminPermission("ORDERS", "edit"), OrderController.retryCancelRefund);
+router.post("/orders/:id/resend-confirmation", AuthAdmin, CheckAdminPermission("ORDERS", "edit"), OrderController.resendConfirmation);
 router.post("/orders/add-note/:id", AuthAdmin, CheckAdminPermission("ORDERS", "edit"), OrderController.addOrderNote);
 router.get("/orders/invoice/:id", AuthAdmin, CheckAdminPermission("ORDERS", "view"), OrderController.getOrderInvoice);
 router.get(

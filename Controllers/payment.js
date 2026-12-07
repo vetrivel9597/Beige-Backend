@@ -1,3 +1,4 @@
+const { notifyOrder } = require("../services/customerNotify");
 const { planOrderStock, applyOrderStock, recordAllocations } = require("../services/orderStock");
 const { getCheckoutAttribution } = require("../services/aiAttribution");
 const { removePurchasedItems } = require("../services/cartProducts");
@@ -885,6 +886,7 @@ exports.verifyPayment = async (req, res) => {
       result = await writeOrder();
     }
     const { order: newOrder, delivery, created } = result;
+    if (created) notifyOrder("ORDER_CONFIRMED", newOrder).catch(() => {});
 
     if (created && checkoutData.couponId) {
       try {
