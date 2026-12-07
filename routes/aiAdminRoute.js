@@ -27,6 +27,8 @@ router.get("/questions", auth, questionPermission("view"), questions.list);
 router.patch("/questions", auth, questionPermission("edit"), questions.save);
 router.get("/settings/limits", auth, requireAdminRole(), usage.getSettings);
 router.patch("/settings/limits", auth, requireAdminRole(), usage.updateSettings);
+router.get("/settings/retention", auth, requireAdminRole(), usage.getRetention);
+router.patch("/settings/retention", auth, requireAdminRole(), usage.updateRetention);
 router.post("/settings/models/test", auth, requireAdminRole(), usage.testModel);
 router.get("/metrics", auth, permission("AI_SCAN_LOGS", "view"), usage.metrics);
 router.get("/settings/kill-switch", auth, permission("AI_SCAN_LOGS", "view"), studio.getAvailability);
@@ -63,7 +65,14 @@ router.patch("/reference-settings", auth, permission("LOOK_AI", "edit"), lookRef
 router.get("/shade-match-settings", auth, permission("LOOK_AI", "view"), lookShades.getSettings);
 router.patch("/shade-match-settings", auth, permission("LOOK_AI", "edit"), lookShades.updateSettings);
 router.post("/looks/:id/preview", auth, permission("LOOK_AI", "view"), lookShades.preview);
+// Module 13 safety rules. SAF-11: only staff with AI_SAFETY create/edit/delete (Super Admin, AI Manager) change rules.
+router.get("/rules", auth, permission("AI_SAFETY", "view"), safety.getRules);
+router.post("/rules", auth, permission("AI_SAFETY", "create"), safety.createRule);
+router.patch("/rules/reorder", auth, permission("AI_SAFETY", "edit"), safety.reorderRules);
 router.post("/rules/test", auth, permission("AI_SAFETY", "view"), safety.testRules);
 router.post("/rules/replay/:scanId", auth, permission("AI_SAFETY", "view"), permission("AI_SCAN_LOGS", "view"), safety.replayScan);
+router.post("/rules/:id/replay/:scanId", auth, permission("AI_SAFETY", "view"), permission("AI_SCAN_LOGS", "view"), safety.replayScan);
+router.patch("/rules/:id", auth, permission("AI_SAFETY", "edit"), safety.updateRule);
+router.delete("/rules/:id", auth, permission("AI_SAFETY", "delete"), safety.deleteRule);
 
 module.exports = router;

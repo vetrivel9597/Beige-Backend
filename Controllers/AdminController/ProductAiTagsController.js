@@ -57,6 +57,14 @@ const validatePayload = async (body, product) => {
   }
 
   if (
+    body.safetyTags !== undefined &&
+    (!Array.isArray(body.safetyTags) || body.safetyTags.length > 30 ||
+      body.safetyTags.some((tag) => typeof tag !== "string" || tag.length > 60))
+  ) {
+    return "Safety tags must be a list of up to 30 short tags";
+  }
+
+  if (
     body.beauty !== undefined &&
     (!body.beauty || typeof body.beauty !== "object" || Array.isArray(body.beauty))
   ) {
@@ -126,6 +134,9 @@ const preparePayload = (body, productType) => ({
   timeOfUse: normalizeString(body.timeOfUse || "BOTH"),
 
   contraindications: normalizeArray(body.contraindications),
+
+  // Only overwrite safety tags when the form sends them, so older clients keep existing tags.
+  ...(body.safetyTags !== undefined ? { safetyTags: normalizeArray(body.safetyTags) } : {}),
 
   beauty: {
     productRole: normalizeString(body.beauty?.productRole),

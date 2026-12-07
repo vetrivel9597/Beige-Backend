@@ -95,3 +95,42 @@ exports.metrics = async (req, res, next) => {
       month: currentMonth(), usage: month || {} });
   } catch (error) { return next(error); }
 };
+
+// LOG-27: how long scan results are kept. Changing it re-dates the expiry of existing scans.
+exports.getRetention = async (req, res, next) => {
+  try {
+    const { retention, revision } = await getSettings();
+    res.set("Cache-Control", "no-store");
+    return res.json({ status: true, retention, revision, imagesStored: false });
+  } catch (error) { return next(error); }
+};
+
+exports.updateRetention = async (req, res, next) => {
+  const conflict = () => res.status(409).json({ status: false, message: "AI settings changed. Reload and try again." });
+  try {
+    const { scanMonths, revision } = req.body || {};
+    if (!Number.isSafeInteger(scanMonths) || scanMonths < 1 || scanMonths > 120 || !Number.isSafeInteger(revision) || revision < 0) {
+      return res.status(400).json({ status: false, message: "Keep scans for 1 to 120 months." });
+    }
+    const before = await getSettings();
+    if (before.revision !== revision) return conflict();
+    const retention = { scanMonths };
+    const saved = revision === 0 ? await AIStudioSettings.create({ retention })
+      : await AIStudioSettings.findOneAndUpdate({ _id: "storefront", revision }, { $set: { retention }, $inc: { revision: 1 } });
+    if (!saved) return conflict();
+    const keepUntil = { $dateAdd: { startDate: "$createdAt", unit: "month", amount: scanMonths } };
+    await Promise.all([
+      AIAnalysis.updateMany({ customerOptedIn: true }, [{ $set: { expiresAt: keepUntil } }]),
+      AIAnalysis.updateMany({ customerOptedIn: { $ne: true } }, [{ $set: { expiresAt: { $min: [keepUntil,
+        { $dateAdd: { startDate: "$createdAt", unit: "day", amount: 90 } }] } } }]),
+    ]);
+    const audit = await createAuditLog({
+      req, action: "UPDATE", module: "AI_SCAN_LOGS", targetId: "retention", description: "Changed AI scan retention",
+      before: before.retention, after: retention,
+    });
+    return res.json({ status: true, retention, revision: revision + 1, auditRecorded: audit.status });
+  } catch (error) {
+    if (error.code === 11000) return conflict();
+    return next(error);
+  }
+};

@@ -599,7 +599,6 @@ router.delete(
 router.use("/api/admin/v1/ai", require("./aiAdminRoute"));
 
 router.get("/ai-safety-rules", AuthAdmin, CheckAdminPermission("AI_SAFETY", "view"), AISafety.getRules);
-router.put("/ai-safety-rules", AuthAdmin, CheckAdminPermission("AI_SAFETY", "edit"), AISafety.setRules);
 
 router.get("/look-recipes", AuthAdmin, CheckAdminPermission("LOOK_AI", "view"), LookRecipes.adminList);
 router.post("/look-recipes", AuthAdmin, CheckAdminPermission("LOOK_AI", "create"), LookRecipes.save);

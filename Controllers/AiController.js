@@ -10,7 +10,7 @@ const { getRoutineTemplates, buildMatchingRoutines } = require("../services/aiRo
 const { getQuestionBank, publicQuestionBank, validateSubmission, getApplicableQuestions, isScoreQuestion } = require("../services/aiQuestions");
 const { values: referenceValues, extractReferenceStyle } = require("../services/lookReferenceSettings");
 const { getSettings } = require("../services/aiAvailability");
-const { evaluateSkincareProducts, normalizeSafetyTerm, safetyQuestions } = require("../services/aiSafety");
+const { evaluateSkincareProducts, applyListRules, normalizeSafetyTerm, safetyQuestions } = require("../services/aiSafety");
 const { reserveScan, finishScan } = require("../services/aiUsage");
 const { matchLookKit } = require("../services/lookMatchedKits");
 const { findPublishedLook, getLookCategories, getVisibleCategories, lookCategoryKey } = require("../services/aiLookCategories");
@@ -78,6 +78,11 @@ const callOllama = async ({ system, prompt, images, temperature, maxTokens }) =>
 async function recordAnalysis(req, { mode, result, recipeSlug, answers, preferences, excluded, startedAt, completionId, waitingMs = 0, captureEvidence }) {
   const saveResult = req.body.saveResult === "true" && Boolean(req.authUserId);
   try {
+    // LOG-27: every scan expires after the configured retention; unsaved scans after at most 90 days.
+    const { retention } = await getSettings();
+    const expiresAt = new Date();
+    expiresAt.setMonth(expiresAt.getMonth() + retention.scanMonths);
+    const unsavedExpiry = new Date(Math.min(expiresAt.valueOf(), Date.now() + 90 * 86400000));
     const recommendations = result.recommendedProducts || [];
     const record = {
       mode,
@@ -89,10 +94,11 @@ async function recordAnalysis(req, { mode, result, recipeSlug, answers, preferen
       customerOptedIn: saveResult,
       recommendedProducts: saveResult ? recommendations : recommendations.map(({ _id }) => ({ _id })),
       ...(saveResult ? {
+        expiresAt,
         userId: req.authUserId,
         answers, excluded, safetyPreferences: { flags: preferences?.flags, exclusions: preferences?.exclusions },
         [mode === "skin" ? "analysis" : "makeup"]: result,
-      } : { expiresAt: new Date(Date.now() + 90 * 86400000) }),
+      } : { expiresAt: unsavedExpiry }),
     };
     const scan = completionId
       ? await AIAnalysis.findOneAndUpdate({ _id: completionId }, { $setOnInsert: record },
@@ -729,8 +735,15 @@ async function finishSkinScan(req, res, { aiResult, configured, answers, concern
     generalAdvice: modelTextList(advice?.generalAdvice, 2),
   };
 
+  // Safety rules run again with the analysis result, so rules on skin type, concern scores and
+  // dermatologist thresholds apply (SAF-04). The AI cannot override them.
+  const safetyContext = {
+    skinType: skinProfile?.key || undefined,
+    scores: Object.fromEntries(observations.filter(({ score }) => Number.isFinite(score)).map(({ key, score }) => [key, score])),
+    referral: observations.some(({ referral }) => referral === true),
+  };
   const [currentCatalog, { skinTexts }, { templates }] = await Promise.all([
-    evaluateSkincareProducts(answers, undefined, configured.preferences),
+    evaluateSkincareProducts(answers, undefined, configured.preferences, undefined, safetyContext),
     getSettings(),
     getRoutineTemplates(),
   ]);
@@ -742,7 +755,7 @@ async function finishSkinScan(req, res, { aiResult, configured, answers, concern
     skinType: skinProfile?.key, concern: primaryConcern, budget: preferences.budget,
   }, currentCatalog);
   const routineProducts = new Map(routines.flatMap(({ products }) => products.map((entry) => [entry._id, entry])));
-  const recommendedProducts = routines.length ? [...routineProducts.values()] : getRecommendedProducts(
+  const rankedProducts = routines.length ? [...routineProducts.values()] : getRecommendedProducts(
     aiResult.recommendedProducts,
     productIds.flatMap((id) => {
       const current = liveProducts.get(id);
@@ -755,6 +768,18 @@ async function finishSkinScan(req, res, { aiResult, configured, answers, concern
     answers
   );
 
+  // List-level safety actions: keep one per group, patch-test notes, warnings, dermatologist banner.
+  const listSafety = applyListRules(rankedProducts, currentCatalog);
+  const recommendedProducts = listSafety.products;
+  const keptIds = new Set(recommendedProducts.map(({ _id }) => String(_id)));
+  for (const routine of routines) {
+    for (const period of Object.keys(routine.steps)) {
+      routine.steps[period] = routine.steps[period].map((step) => {
+        const productIds = step.productIds.filter((id) => keptIds.has(String(id)));
+        return { ...step, productIds, missing: step.missing || productIds.length < step.productIds.length };
+      });
+    }
+  }
   const concernByKey = new Map(concerns.map((concern) => [concern.key, concern]));
   for (const product of recommendedProducts) {
     const names = ingredientsByProduct.get(product._id) || [];
@@ -780,9 +805,17 @@ async function finishSkinScan(req, res, { aiResult, configured, answers, concern
     recommendedProducts,
     routines: routines.map(({ products, ...routine }) => routine),
     disclaimer: skinTexts.disclaimer,
+    safety: {
+      messages: [...new Set([...currentCatalog.fired.map(({ message }) => message), ...listSafety.messages].filter(Boolean))],
+      warnings: listSafety.warnings,
+      dermBanner: listSafety.dermBanner || safetyContext.referral,
+      referralText: skinTexts.referral,
+    },
+    lowConfidenceText: observations.some(({ confidence }) => confidence === "low") ? skinTexts.lowConfidence : "",
+    noRecommendationsText: recommendedProducts.length ? "" : skinTexts.noRecommendations,
   };
   const savedAnalysisId = await recordAnalysis(req, { mode: "skin", result: data, answers, preferences,
-    excluded: currentExclusions.slice(0, 100), startedAt, completionId, waitingMs, captureEvidence });
+    excluded: [...currentExclusions, ...listSafety.removed].slice(0, 100), startedAt, completionId, waitingMs, captureEvidence });
   return res.json({ success: true, data, savedAnalysisId });
 }
 

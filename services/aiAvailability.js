@@ -22,6 +22,10 @@ const defaultShadeMatching = {
   blockCoolOnWarm: false, alternatives: 2,
 };
 
+// Face images are analysed and discarded; only the scan JSON is kept, for this many months.
+const defaultRetention = { scanMonths: 24 };
+const defaultRescanDays = 30;
+
 async function getSettings() {
   const settings = await AIStudioSettings.findById("storefront").lean();
   return {
@@ -33,6 +37,8 @@ async function getSettings() {
     usage: { ...defaultUsage, ...settings?.usage },
     capture: { ...defaultCapture, ...settings?.capture },
     shadeMatching: { ...defaultShadeMatching, ...settings?.shadeMatching },
+    retention: { ...defaultRetention, ...settings?.retention },
+    rescanDays: settings?.rescanDays ?? defaultRescanDays,
   };
 }
 
@@ -56,7 +62,7 @@ async function publicConfig(req, res, next) {
     }
     const isSkin = req.query.module === "skin";
     const isLook = req.query.module === "look";
-    const [{ skinEnabled, lookEnabled, skinTexts, shadeMatching, capture, reference }, concerns, types, lookCategories, questionBank] = await Promise.all([
+    const [{ skinEnabled, lookEnabled, skinTexts, shadeMatching, capture, reference, rescanDays }, concerns, types, lookCategories, questionBank] = await Promise.all([
       getSettings(),
       isSkin ? getActiveConcerns() : null,
       isSkin ? getSkinTypes() : null,
@@ -65,11 +71,11 @@ async function publicConfig(req, res, next) {
     ]);
     res.set("Cache-Control", "no-store");
     return res.json({ status: true, skinEnabled, lookEnabled,
-      ...(questionBank ? { questionnaire: publicQuestionBank(questionBank) } : {}), ...(isSkin ? { skinTexts, concerns, capture,
+      ...(questionBank ? { questionnaire: publicQuestionBank(questionBank) } : {}), ...(isSkin ? { skinTexts, concerns, capture, rescanDays,
       skinTypes: types.skinTypes.filter(({ active }) => active).map(({ key, name, description }) => ({ key, name, description })),
     } : {}),
       ...(isLook ? { shadeMatching, reference, referenceSwatches: monkSwatches, categories: getVisibleCategories(lookCategories.categories) } : {}) });
   } catch (error) { return next(error); }
 }
 
-module.exports = { getSettings, requireEnabled, publicConfig, defaultSkinTexts };
+module.exports = { getSettings, requireEnabled, publicConfig, defaultSkinTexts, defaultRetention, defaultRescanDays };

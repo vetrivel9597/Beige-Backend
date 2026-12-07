@@ -29,6 +29,10 @@ const schema = new mongoose.Schema({
     monthlyScans: Number, monthlyBudgetPaise: Number, estimatedPaisePerScan: Number,
     pauseOnLimit: Boolean, alertEmail: String,
   },
+  // LOG-27: saved scan results are deleted after this many months.
+  retention: { scanMonths: Number },
+  // SKN-29: days until the customer is invited to re-scan.
+  rescanDays: Number,
   reference: { enabled: Boolean, attributes: { type: [String], default: undefined }, disclaimer: String },
   revision: { type: Number, default: 1 },
 });

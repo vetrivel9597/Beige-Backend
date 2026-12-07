@@ -42,13 +42,14 @@ async function matchLookKit(recipe, { monk, undertone }, answers, preferences, a
   });
   const kitAvailable = selections.size > 0 && steps.every(({ required, chosen, status }) =>
     required === false || chosen || ["tutorial", "owned"].includes(status));
-  const safetyAnswers = answers.filter(({ key }) => ["pregnancy", "allergy", "sensitivity"].includes(key));
+  const safetyAnswers = answers.filter(({ key }) => ["pregnancy", "allergy", "sensitivity", "age"].includes(key));
   const token = kitAvailable ? jwt.sign({
     recipeId: String(recipe._id), updatedAt: recipe.updatedAt?.toISOString() || null,
     account: account ? String(account) : null, selections: [...selections], answers: safetyAnswers,
     flags: preferences.flags || [], exclusions: preferences.exclusions || [], budget: preferences.budget,
   }, process.env.JWT_SECRET, { algorithm: "HS256", audience, expiresIn: "15m" }) : null;
-  return { result: { monk, undertone, steps, kitAvailable }, token, excluded: safety.excluded };
+  const safetyMessages = [...new Set(safety.fired.map(({ message }) => message).filter(Boolean))];
+  return { result: { monk, undertone, steps, kitAvailable, safetyMessages }, token, excluded: safety.excluded };
 }
 
 async function getMatchedSelections(recipe, token, customer) {

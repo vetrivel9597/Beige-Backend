@@ -32,6 +32,7 @@ const AIAnalysisSchema = new mongoose.Schema({
     cause: String,
     reviewNotes: String,
     reviewedAt: Date,
+    assignee: { type: mongoose.Schema.Types.ObjectId, ref: 'Admin' },
   },
 });
 

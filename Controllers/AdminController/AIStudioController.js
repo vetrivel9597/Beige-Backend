@@ -2,6 +2,7 @@ const { isObjectIdOrHexString } = require("mongoose");
 const AIStudioSettings = require("../../models/AIStudioSettings");
 const AIAnalysis = require("../../models/AIAnalysis");
 const Orders = require("../../models/Orders");
+const Admin = require("../../models/adminModule");
 const { getSettings, defaultSkinTexts } = require("../../services/aiAvailability");
 const { createAuditLog } = require("../../services/auditLogService");
 
@@ -50,16 +51,19 @@ exports.updateAvailability = async (req, res, next) => {
 
 exports.getSkinTexts = async (req, res, next) => {
   try {
-    const { skinTexts, revision } = await getSettings();
+    const { skinTexts, revision, rescanDays } = await getSettings();
     res.set("Cache-Control", "no-store");
-    return res.json({ status: true, skinTexts, revision });
+    return res.json({ status: true, skinTexts, revision, rescanDays });
   } catch (error) { return next(error); }
 };
 
 exports.updateSkinTexts = async (req, res, next) => {
   const conflict = () => res.status(409).json({ status: false, message: "AI settings changed. Reload and try again." });
   try {
-    const { skinTexts: input, revision } = req.body || {};
+    const { skinTexts: input, revision, rescanDays } = req.body || {};
+    if (rescanDays !== undefined && (!Number.isSafeInteger(rescanDays) || rescanDays < 7 || rescanDays > 365)) {
+      return res.status(400).json({ status: false, message: "Set the re-scan reminder between 7 and 365 days." });
+    }
     if (!input || !Number.isSafeInteger(revision) || revision < 0) {
       return res.status(400).json({ status: false, message: "Supply the customer text and current revision." });
     }
@@ -74,16 +78,17 @@ exports.updateSkinTexts = async (req, res, next) => {
     const before = await getSettings();
     if (revision !== before.revision) return conflict();
     const result = revision === 0
-      ? await AIStudioSettings.create({ skinTexts: values })
+      ? await AIStudioSettings.create({ skinTexts: values, ...(rescanDays ? { rescanDays } : {}) })
       : await AIStudioSettings.findOneAndUpdate({ _id: "storefront", revision }, {
-        $set: { skinTexts: values }, $inc: { revision: 1 },
+        $set: { skinTexts: values, ...(rescanDays ? { rescanDays } : {}) }, $inc: { revision: 1 },
       });
     if (!result) return conflict();
     const audit = await createAuditLog({
       req, action: "UPDATE", module: "SKIN_AI", targetId: "storefront",
-      description: "Changed SkinAI customer text", before: before.skinTexts, after: values,
+      description: "Changed SkinAI customer text",
+      before: { ...before.skinTexts, rescanDays: before.rescanDays }, after: { ...values, rescanDays: rescanDays ?? before.rescanDays },
     });
-    return res.json({ status: true, skinTexts: values, revision: revision + 1, auditRecorded: audit.status });
+    return res.json({ status: true, skinTexts: values, rescanDays: rescanDays ?? before.rescanDays, revision: revision + 1, auditRecorded: audit.status });
   } catch (error) {
     if (error.code === 11000) return conflict();
     return next(error);
@@ -213,7 +218,7 @@ async function listScans(req, res, next, queue = false) {
     }
     const fields = {
       mode: 1, userId: 1, createdAt: 1, recipeSlug: 1, model: 1, firstCartAt: 1, flaggedAt: 1, captureQuality: 1,
-      "feedback.assessment": 1, "feedback.reviewStatus": 1,
+      "feedback.assessment": 1, "feedback.reviewStatus": 1, "feedback.assignee": 1, "feedback.part": 1,
       recommendedCount: { $size: { $ifNull: ["$recommendedProducts", []] } },
     };
     const sort = { createdAt: -1, _id: -1 };
@@ -228,8 +233,12 @@ async function listScans(req, res, next, queue = false) {
         total: [{ $count: "count" }],
       } },
     ]);
+    // LOG-14: staff who can be assigned feedback (those who can edit scan logs).
+    const staff = await Admin.find({ status: "ACTIVE", $or: [{ role: "SUPER_ADMIN" },
+      { permissions: { $elemMatch: { module: "AI_SCAN_LOGS", edit: true } } }] }).select("name").sort({ name: 1 }).limit(200).lean();
     res.set("Cache-Control", "no-store");
-    return res.json({ status: true, scans: result.scans, total: result.total[0]?.count || 0, page });
+    return res.json({ status: true, scans: result.scans, total: result.total[0]?.count || 0, page,
+      staff: staff.map(({ _id, name }) => ({ id: String(_id), name })) });
   } catch (error) { return next(error); }
 }
 
@@ -253,13 +262,17 @@ exports.getScan = async (req, res, next) => {
 exports.reviewFeedback = async (req, res, next) => {
   try {
     if (!isObjectIdOrHexString(req.params.id)) return res.sendStatus(404);
-    const { reviewStatus, cause = "", reviewNotes = "" } = req.body || {};
+    const { reviewStatus, cause = "", reviewNotes = "", assignee = null } = req.body || {};
     if (!reviewStatuses.includes(reviewStatus) || (cause !== "" && !causes.includes(cause)) ||
-        typeof reviewNotes !== "string" || reviewNotes.length > 1000) {
+        typeof reviewNotes !== "string" || reviewNotes.length > 1000 ||
+        (assignee !== null && !isObjectIdOrHexString(assignee))) {
       return res.status(400).json({ status: false, message: "Choose a review status and enter up to 1,000 characters of notes." });
     }
+    if (assignee && !(await Admin.exists({ _id: assignee, status: "ACTIVE" }))) {
+      return res.status(400).json({ status: false, message: "Assign the feedback to an active team member." });
+    }
     const filter = { _id: req.params.id, ...queueFilter() };
-    const changes = { reviewStatus, cause, reviewNotes: reviewNotes.trim(), reviewedAt: new Date() };
+    const changes = { reviewStatus, cause, reviewNotes: reviewNotes.trim(), reviewedAt: new Date(), assignee: assignee || null };
     const before = await AIAnalysis.findOneAndUpdate(filter, {
       $set: Object.fromEntries(Object.entries(changes).map(([key, value]) => ["feedback." + key, value])),
     }).select("feedback").lean();
@@ -267,7 +280,8 @@ exports.reviewFeedback = async (req, res, next) => {
     const audit = await createAuditLog({
       req, action: "UPDATE", module: "AI_SCAN_LOGS", targetId: req.params.id,
       description: "Reviewed AI scan feedback",
-      before: { reviewStatus: before.feedback?.reviewStatus, cause: before.feedback?.cause, reviewNotes: before.feedback?.reviewNotes },
+      before: { reviewStatus: before.feedback?.reviewStatus, cause: before.feedback?.cause, reviewNotes: before.feedback?.reviewNotes,
+        assignee: before.feedback?.assignee || null },
       after: changes,
     });
     return res.json({ status: true, feedback: { ...before.feedback, ...changes }, auditRecorded: audit.status });
