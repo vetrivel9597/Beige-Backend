@@ -106,7 +106,13 @@ app.get('/sitemap.xml', async (req, res, next) => {
       }
     );
 
-    res.type('application/xml').send(dynamicSitemap);
+    // Every active product page, unless the file already lists it.
+    const { productSitemapEntries } = require('./services/productSlugs');
+    const entries = (await productSitemapEntries(frontendOrigin))
+      .filter(({ loc }) => !dynamicSitemap.includes(`<loc>${loc}</loc>`))
+      .map(({ loc, lastmod }) => `  <url><loc>${loc.replace(/&/g, '&amp;')}</loc>${lastmod ? `<lastmod>${lastmod}</lastmod>` : ''}<changefreq>weekly</changefreq></url>\n`)
+      .join('');
+    res.type('application/xml').send(dynamicSitemap.replace('</urlset>', `${entries}</urlset>`));
 
   } catch (error) {
     next(error);

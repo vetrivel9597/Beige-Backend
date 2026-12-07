@@ -12,6 +12,7 @@ const NotificationLog = require("../models/NotificationLog");
 const { sendNotification } = require("./NotificationService");
 const { notifyCustomer, storefront } = require("./customerNotify");
 const { getSettings } = require("./aiAvailability");
+const { ensureProductSlugs } = require("./productSlugs");
 
 const JobRun = mongoose.models.JobRun || mongoose.model("JobRun",
   new mongoose.Schema({ _id: String, startedAt: Date }, { versionKey: false }));
@@ -116,7 +117,7 @@ async function rescanReminders(now = new Date()) {
 }
 
 async function runAll(now = new Date()) {
-  for (const [name, job] of [["low-stock", lowStockDigest], ["expiry", expiryDigest], ["re-scan", rescanReminders]]) {
+  for (const [name, job] of [["product slugs", () => ensureProductSlugs()], ["low-stock", lowStockDigest], ["expiry", expiryDigest], ["re-scan", rescanReminders]]) {
     try { await job(now); } catch (error) { console.error(`Scheduled ${name} alert failed:`, error.message); }
   }
 }
