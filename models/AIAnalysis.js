@@ -9,6 +9,9 @@ const AIAnalysisSchema = new mongoose.Schema({
   consentedAt: { type: Date, required: true },
   createdAt: { type: Date, default: Date.now, index: true },
   customerOptedIn: { type: Boolean, default: false },
+  // Customer emails: "AI results ready" and the re-scan reminder are each sent at most once per scan.
+  resultsNotifiedAt: { type: Date, default: null },
+  rescanRemindedAt: { type: Date, default: null },
   recipeSlug: String,
   model: String,
   processingMs: Number,

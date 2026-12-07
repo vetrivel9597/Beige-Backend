@@ -1,3 +1,4 @@
+const { notifyCustomer, storefront } = require("../services/customerNotify");
 require("../config/environment");
 
 const jwt = require("jsonwebtoken");
@@ -76,6 +77,15 @@ const callOllama = async ({ system, prompt, images, temperature, maxTokens }) =>
   return { content: data.message?.content, inputTokens: data.prompt_eval_count, outputTokens: data.eval_count };
 };
 
+// Emails the customer a link to their saved result once per scan (Admin spec 3.8 "AI results ready").
+function notifyResultsReady(scanId, userId) {
+  AIAnalysis.updateOne({ _id: scanId, resultsNotifiedAt: null }, { $set: { resultsNotifiedAt: new Date() } })
+    .then(({ modifiedCount }) => modifiedCount && notifyCustomer("AI_RESULTS_READY", {
+      customerId: userId, variables: { results_url: `${storefront()}/?open=saved-assessments` },
+    }))
+    .catch((error) => console.error("AI results email failed:", error.message));
+}
+
 async function recordAnalysis(req, { mode, result, recipeSlug, answers, preferences, excluded, startedAt, completionId, waitingMs = 0, captureEvidence, tone }) {
   const saveResult = req.body.saveResult === "true" && Boolean(req.authUserId);
   try {
@@ -107,6 +117,7 @@ async function recordAnalysis(req, { mode, result, recipeSlug, answers, preferen
       ? await AIAnalysis.findOneAndUpdate({ _id: completionId }, { $setOnInsert: record },
         { new: true, upsert: true, runValidators: true })
       : await AIAnalysis.create(record);
+    if (saveResult) notifyResultsReady(scan._id, req.authUserId);
     return saveResult ? String(scan._id) : undefined;
   } catch (error) {
     console.error("Unable to record AI scan:", error.message);

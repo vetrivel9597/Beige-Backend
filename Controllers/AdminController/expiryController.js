@@ -20,8 +20,9 @@ const getExpiryStatus = (expiryDate) => {
   );
 
   if (daysRemaining < 0) return "EXPIRED";
-  if (daysRemaining <= 7) return "CRITICAL";
-  if (daysRemaining <= 30) return "EXPIRING_SOON";
+  // Admin spec 3.4: alert 90 days before expiry; the last 30 days are critical.
+  if (daysRemaining <= 30) return "CRITICAL";
+  if (daysRemaining <= 90) return "EXPIRING_SOON";
 
   return "ACTIVE";
 };

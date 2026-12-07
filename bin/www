@@ -7,6 +7,7 @@
 const { validateRequiredEnvironment } = require('../config/environment');
 validateRequiredEnvironment();
 var app = require('../app');
+require('../services/scheduledAlerts').startScheduledAlerts();
 var debug = require('debug')('beauty-care:server');
 var http = require('http');
 
