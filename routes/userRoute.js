@@ -338,7 +338,19 @@ router.post("/cart", userauth, Userroute.cart);
 router.post("/create-order", userauth, paymentController.createOrder);
 router.post("/verify-payments", userauth, paymentController.verifyPayment);
 router.post("/past-orders", userauth, paymentController.pastOrder);
-router.post("/return-Orders", userauth, paymentController.returnOrders);
+const returnPhotos = multer({
+  storage: multer.memoryStorage(),
+  limits: { files: 3, fileSize: 8 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => cb(["image/jpeg", "image/png", "image/webp"].includes(file.mimetype)
+    ? null : new Error("Photos must be JPEG, PNG or WebP."), true),
+}).array("photos", 3);
+router.post("/return-Orders", userauth, (req, res, next) => returnPhotos(req, res, (error) => {
+  if (!error) return next();
+  const message = error instanceof multer.MulterError
+    ? (error.code === "LIMIT_FILE_SIZE" ? "Each photo must be 8 MB or smaller." : "Attach up to 3 photos.")
+    : error.message;
+  return res.status(400).json({ status: false, message });
+}), paymentController.returnOrders);
 
 
 router.get("/delivery-history/:orderId", userauth, paymentController.getDeliveryHistory);

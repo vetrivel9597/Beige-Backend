@@ -30,6 +30,31 @@ const CouponUsage = require("../models/CouponUsage");
 const { getCheckoutQuote } = require("../services/checkoutQuote");
 
 const RETURN_WINDOW_DAYS = 7;
+// "Unopened only" applies to returns that are not about a fault with the product.
+const FAULT_REASONS = ["DAMAGED_PRODUCT", "WRONG_PRODUCT", "DEFECTIVE_PRODUCT", "QUALITY_ISSUE", "MISSING_ITEMS"];
+
+async function returnPolicy() {
+  const settings = await require("../models/Settings").findOne().select("policies").lean();
+  const policies = settings?.policies || {};
+  const days = Number(policies.returnWindowDays);
+  return {
+    windowDays: Number.isInteger(days) && days >= 0 && days <= 365 ? days : RETURN_WINDOW_DAYS,
+    requireUnopened: policies.requireUnopenedProducts !== false,
+  };
+}
+
+// Customer photos for a return (up to 3 images), stored after the request is accepted.
+async function uploadReturnPhotos(files, returnId) {
+  const urls = [];
+  for (const [index, file] of (files || []).entries()) {
+    const result = await new Promise((resolve, reject) => {
+      cloudinary.uploader.upload_stream({ folder: "returns", resource_type: "image", public_id: `${returnId}-${index + 1}` },
+        (error, uploaded) => (error ? reject(error) : resolve(uploaded))).end(file.buffer);
+    });
+    urls.push(result.secure_url);
+  }
+  return urls;
+}
 
 const ALLOWED_REASONS = [
 	"DAMAGED_PRODUCT",
@@ -1342,7 +1367,16 @@ exports.deleteDelivery = async (req, res) => {
 
 exports.returnOrders = async (req, res) => {
   try {
-    const { orderId, items, reason, description } = req.body?.data || req.body || {};
+    // JSON body, or multipart with a "data" JSON field plus "photos" files.
+    let body = req.body?.data || req.body || {};
+    if (typeof body === "string") {
+      try { body = JSON.parse(body); } catch { return res.status(400).json({ status: false, message: "Invalid return request." }); }
+    }
+    const { orderId, items, reason, description, unopened } = body;
+    const policy = await returnPolicy();
+    if (policy.requireUnopened && !FAULT_REASONS.includes(reason) && unopened !== true) {
+      return res.status(400).json({ status: false, message: "Only unopened products can be returned for this reason. Confirm the product is unopened." });
+    }
     if (typeof orderId !== "string" || !mongoose.isValidObjectId(orderId) ||
         !Array.isArray(items) || !items.length || items.length > 100 || !ALLOWED_REASONS.includes(reason)) {
       return res.status(400).json({ status: false, message: "Provide a valid order, return items and reason." });
@@ -1355,8 +1389,8 @@ exports.returnOrders = async (req, res) => {
         throw returnError(400, "Only delivered orders can be returned");
       }
       const deliveredAt = order.deliveredAt || order.deliveryDate;
-      if (!deliveredAt || Date.now() - deliveredAt.getTime() > RETURN_WINDOW_DAYS * 86400000) {
-        throw returnError(400, `Returns must be requested within ${RETURN_WINDOW_DAYS} days of delivery.`);
+      if (!deliveredAt || Date.now() - deliveredAt.getTime() > policy.windowDays * 86400000) {
+        throw returnError(400, `Returns must be requested within ${policy.windowDays} days of delivery.`);
       }
 
       // Serialize simultaneous requests before counting the units already requested.
@@ -1395,6 +1429,7 @@ exports.returnOrders = async (req, res) => {
           productId: product.productid, productName: product.productname, variantId: product.variantId || null,
           size: detail.size || "", shade: detail.shade || "", quantity,
           unitPrice, returnAmount: Math.round(unitPrice * quantity * 100) / 100,
+          isOpened: unopened !== true,
         };
       });
 
@@ -1406,15 +1441,26 @@ exports.returnOrders = async (req, res) => {
         items: returnItems,
         reason,
         description: typeof description === "string" ? description.trim() : "",
-        eligibility: { eligible: true, reason: "Order delivered and within return window" },
+        eligibility: { eligible: true, reason: `Delivered and within the ${policy.windowDays}-day return window${
+          unopened === true ? "; customer confirmed unopened" : FAULT_REASONS.includes(reason) ? "; reported product fault" : ""}` },
         status: "REQUESTED",
         timeline: [{ status: "REQUESTED", message: "Return requested by customer" }],
       }], { session });
       return created;
     });
 
+    let photoNote = "";
+    if (req.files?.length) {
+      try {
+        createdReturn.customerPhotos = await uploadReturnPhotos(req.files, createdReturn.returnId);
+        await Return.updateOne({ _id: createdReturn._id }, { $set: { customerPhotos: createdReturn.customerPhotos } });
+      } catch (error) {
+        console.error("Return photo upload failed:", error.message);
+        photoNote = " Your photos could not be uploaded; our team may ask for them.";
+      }
+    }
     return res.status(201).json({
-      status: true, message: "Return request submitted successfully", data: createdReturn,
+      status: true, message: "Return request submitted successfully." + photoNote, data: createdReturn,
     });
   } catch (error) {
     if (error.status) return res.status(error.status).json({ status: false, message: error.message });
