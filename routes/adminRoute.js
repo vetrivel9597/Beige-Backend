@@ -704,6 +704,7 @@ router.delete(
 
 router.post("/create-admin", AuthAdmin, requireAdminRole(), SubAdminController.createAdmin);
 router.get("/get-modules", AuthAdmin, requireAdminRole(), SubAdminController.getModules);
+router.get("/role-presets", AuthAdmin, requireAdminRole(), SubAdminController.getRolePresets);
 router.get("/view-admin", AuthAdmin, requireAdminRole(), SubAdminController.viewAdmins);
 router.get("/get-admin/:id", AuthAdmin, requireAdminRole(), SubAdminController.getAdminById);
 router.put("/update-admin/:id", AuthAdmin, requireAdminRole(), SubAdminController.updateAdmin);

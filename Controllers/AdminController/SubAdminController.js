@@ -29,6 +29,69 @@ const MODULES = exports.MODULES = [
   "AUDIT_LOG",
 ];
 
+// Named roles from the Admin spec (4.6). Choosing one fills in the permission grid; it can still be adjusted.
+const ALL = ["view", "create", "edit", "delete", "export"];
+const grant = (actions, ...modules) => modules.map((module) => ({ module, actions }));
+const ROLE_PRESETS = exports.ROLE_PRESETS = {
+  CATALOG_MANAGER: {
+    label: "Catalog Manager",
+    description: "Products, categories, collections, shades and stock.",
+    grants: [
+      ...grant(["view"], "DASHBOARD"),
+      ...grant(ALL, "PRODUCT", "CATEGORY", "COLLECTION", "SHADES"),
+      ...grant(["view", "create", "edit", "export"], "INVENTORY", "WAREHOUSE"),
+      ...grant(["view", "edit"], "REVIEWS"),
+      ...grant(["view", "export"], "REPORTS"),
+    ],
+  },
+  ORDER_MANAGER: {
+    label: "Order Manager",
+    description: "Orders, shipping, returns and refunds.",
+    grants: [
+      ...grant(["view"], "DASHBOARD", "CUSTOMERS", "INVENTORY", "NOTIFICATIONS"),
+      ...grant(["view", "create", "edit", "export"], "ORDERS", "RETURNS"),
+      ...grant(["view", "export"], "PAYMENTS", "REPORTS"),
+    ],
+  },
+  SUPPORT: {
+    label: "Support",
+    description: "Helps customers with orders, returns, reviews and AI results.",
+    grants: [
+      ...grant(["view"], "DASHBOARD", "AI_SCAN_LOGS"),
+      ...grant(["view", "edit"], "ORDERS", "CUSTOMERS", "REVIEWS"),
+      ...grant(["view", "create", "edit"], "RETURNS"),
+    ],
+  },
+  AI_MANAGER: {
+    label: "AI Manager",
+    description: "SkinAI, LookAI, safety rules and scan logs; product AI tags and shades.",
+    grants: [
+      ...grant(["view"], "DASHBOARD", "REPORTS"),
+      ...grant(ALL, "SKIN_AI", "LOOK_AI", "AI_SAFETY"),
+      ...grant(["view", "edit", "export"], "AI_SCAN_LOGS"),
+      ...grant(["view", "edit"], "PRODUCT", "SHADES"),
+    ],
+  },
+  DERMATOLOGIST: {
+    label: "Dermatologist",
+    description: "Reviews AI scans, feedback and safety rules without changing them.",
+    grants: [
+      ...grant(["view"], "AI_SCAN_LOGS", "AI_SAFETY", "SKIN_AI"),
+    ],
+  },
+};
+const presetPermissions = (key) => ROLE_PRESETS[key].grants.map(({ module, actions }) =>
+  Object.fromEntries([["module", module], ...ALL.map((action) => [action, actions.includes(action)])]));
+const sameGrants = (a, b) => {
+  const key = (list) => JSON.stringify([...list].map((p) => [p.module, ...ALL.map((action) => Boolean(p[action]))]).sort());
+  return key(a) === key(b);
+};
+
+exports.getRolePresets = (req, res) => res.json({
+  status: true,
+  data: Object.entries(ROLE_PRESETS).map(([key, { label, description }]) => ({ key, label, description, permissions: presetPermissions(key) })),
+});
+
 const isValidId = (id) => mongoose.Types.ObjectId.isValid(id);
 
 const adminFilter = {
@@ -143,7 +206,12 @@ function readStaffDetails(body) {
   if (!grants.length) {
     throw Object.assign(new Error("Select at least one module permission"), { status: 400 });
   }
-  return { name, email, status, permissions: grants };
+  const roleName = typeof body.roleName === "string" && body.roleName ? body.roleName : "";
+  if (roleName && !ROLE_PRESETS[roleName]) {
+    throw Object.assign(new Error("Select a valid role"), { status: 400 });
+  }
+  return { name, email, status, permissions: grants, roleName,
+    roleCustomised: Boolean(roleName) && !sameGrants(grants, presetPermissions(roleName)) };
 }
 
 exports.createAdmin = async (req, res, next) => {
