@@ -46,7 +46,6 @@ function validateRequiredEnvironment() {
     'CRYPTO_SECRET',
     'PASSWORD_SECRET',
     'MAIL_CONFIRM_SECRET',
-    'GROQ_API_KEY',
     'FRONTEND_URL',
     'ADMIN_URL',
     'BACKEND_URL',

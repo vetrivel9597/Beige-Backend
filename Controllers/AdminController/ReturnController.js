@@ -3,6 +3,8 @@ const axios = require("axios");
 const Razorpay = require("razorpay");
 const ReturnModel = require("../../models/ReturnModel");
 const Orders = require("../../models/Orders");
+const Warehouse = require("../../models/Warehouse");
+const { restockReturn } = require("../../services/orderStock");
 const PaymentDetail = require("../../models/payment-details"); 
 
 // was missing: used by scheduleReturnPickup
@@ -739,9 +741,17 @@ const CONDITION_MAP = {
   DEFECTIVE: "DEFECTIVE",
 };
 
+exports.listRestockWarehouses = async (req, res, next) => {
+  try {
+    const warehouses = await Warehouse.find({ status: "ACTIVE" })
+      .select("warehouseName warehouseCode").sort({ warehouseName: 1 }).lean();
+    return sendSuccess(res, "Restock warehouses retrieved", warehouses);
+  } catch (error) { return next(error); }
+};
+
 exports.receiveReturn = async (req, res) => {
   try {
-    const { condition, conditionNotes, restock, warehouseId } = req.body;
+    const { condition, conditionNotes, restock, warehouseId } = req.body || {};
 
     const mappedCondition = CONDITION_MAP[condition];
 
@@ -753,18 +763,8 @@ exports.receiveReturn = async (req, res) => {
       );
     }
 
-    const returnDoc = await getReturnById(req.params.id);
-
-    if (!returnDoc) {
+    if (!isValidId(req.params.id)) {
       return sendError(res, 404, "Return request not found");
-    }
-
-    if (returnDoc.status !== "PICKUP_SCHEDULED") {
-      return sendError(
-        res,
-        400,
-        "Only scheduled returns can be marked as received"
-      );
     }
 
     const shouldRestock = restock === true || restock === "true";
@@ -781,41 +781,44 @@ exports.receiveReturn = async (req, res) => {
       return sendError(res, 400, "Invalid warehouse ID");
     }
 
-    returnDoc.received = {
-      receivedAt: new Date(),
-      condition: mappedCondition,
-      conditionNotes: conditionNotes?.trim() || "",
-      restock: shouldRestock,
-      warehouseId: shouldRestock ? warehouseId : null,
-    };
-
-    // Records the restocking decision on each item.
-    // TODO: connect your Inventory model/service here to add the stock back.
-    returnDoc.items.forEach((item) => {
-      item.condition = mappedCondition;
-      item.isOpened = condition !== "GOOD";
-      item.restocked = shouldRestock;
-      item.restockedQuantity = shouldRestock ? Number(item.quantity || 0) : 0;
+    const outcome = await mongoose.connection.transaction(async (session) => {
+      const returnDoc = await ReturnModel.findById(req.params.id).session(session);
+      if (!returnDoc) return { code: 404, message: "Return request not found" };
+      if (returnDoc.status !== "PICKUP_SCHEDULED") {
+        return { code: 400, message: "Only scheduled returns can be marked as received" };
+      }
+      if (shouldRestock) {
+        const order = await Orders.findById(returnDoc.orderId).session(session);
+        await restockReturn(order, returnDoc.items, warehouseId, returnDoc.returnId, getAdminId(req), session);
+      }
+      returnDoc.received = {
+        receivedAt: new Date(),
+        condition: mappedCondition,
+        conditionNotes: typeof conditionNotes === "string" ? conditionNotes.trim() : "",
+        restock: shouldRestock,
+        warehouseId: shouldRestock ? warehouseId : null,
+      };
+      for (const item of returnDoc.items) {
+        item.condition = mappedCondition;
+        item.isOpened = condition !== "GOOD";
+        item.restocked = shouldRestock;
+        item.restockedQuantity = shouldRestock ? item.quantity : 0;
+      }
+      returnDoc.status = "RECEIVED";
+      addTimeline(returnDoc, "RECEIVED", `Returned product received. Condition: ${mappedCondition}`, getAdminId(req));
+      await returnDoc.save({ session });
+      return { returnDoc };
     });
-
-    returnDoc.status = "RECEIVED";
-
-    addTimeline(
-      returnDoc,
-      "RECEIVED",
-      `Returned product received. Condition: ${mappedCondition}`,
-      getAdminId(req)
-    );
-
-    await returnDoc.save();
+    if (outcome.code) return sendError(res, outcome.code, outcome.message);
 
     return sendSuccess(res, "Return received successfully", {
-      return: shapeReturn(returnDoc),
+      return: shapeReturn(outcome.returnDoc),
     });
   } catch (error) {
+    if (error.status === 409) return sendError(res, 409, error.message);
     console.error("receiveReturn error:", error);
 
-    return sendError(res, 500, error.message || "Failed to receive return");
+    return sendError(res, 500, "Failed to receive return");
   }
 };
 

@@ -1,6 +1,8 @@
-const { addProductsToCart } = require("../services/cartProducts");
+const { loadCatalogVariants, resolveCartVariant, stockKey } = require("../services/catalogVariants");
+const { getCartAttribution, markCartAddition } = require("../services/aiAttribution");
+const { addProductsToCart, trimAttributions } = require("../services/cartProducts");
 const { getCatalogMetadata } = require("../services/catalogMetadata");
-const { priceCart } = require("../utils/cartPricing");
+const { getLiveOffers, priceLine, priceCart } = require("../utils/cartPricing");
 const mongoose = require('mongoose');
 require('../config/environment');
 const jwt = require("jsonwebtoken");
@@ -360,7 +362,7 @@ const loginemailmobile = async (req, res) => {
           await userWithEmail.save();
         }
 
-        const token = jwt.sign({ userId: userWithEmail._id }, process.env.JWT_SECRET, { expiresIn: '24h' });
+        const token = jwt.sign({ userId: userWithEmail._id, authVersion: userWithEmail.authVersion || 0 }, process.env.JWT_SECRET, { expiresIn: '24h' });
         // console.log(userWithEmail._id, " userWithEmail._id ");
 
 
@@ -459,7 +461,7 @@ const loginemailmobile = async (req, res) => {
           await userWithMobile.save();
         }
 
-        const token = jwt.sign({ userId: userWithMobile._id }, process.env.JWT_SECRET, { expiresIn: '24h' });
+        const token = jwt.sign({ userId: userWithMobile._id, authVersion: userWithMobile.authVersion || 0 }, process.env.JWT_SECRET, { expiresIn: '24h' });
 
         const newToken = new Token({
           token,
@@ -903,7 +905,7 @@ const verifyloginotp = async (req, res) => {
 
   try {
     const token = jwt.sign(
-      { userId: user._id },
+      { userId: user._id, authVersion: user.authVersion || 0 },
       process.env.JWT_SECRET,
       { expiresIn: '24h' }
     );
@@ -1982,148 +1984,36 @@ const prodcutcategory = async (req, res) => {
 
 
 
-const getProductOffer = async (req, res) => {
+const getProductOffer = async (req, res, next) => {
   try {
-    // Works for body { data: { productId, quantity } }, body { productId, quantity },
-    // or ?productId=&quantity=
-    const input = req.body?.data || req.body || {};
-    const productId = input.productId || req.query.productId || req.params?.id;
-    const quantity = Math.max(
-      1,
-      parseInt(input.quantity ?? req.query.quantity, 10) || 1
-    );
-
-    if (!productId || !mongoose.Types.ObjectId.isValid(productId)) {
-      return res
-        .status(400)
-        .json({ status: false, message: "Valid productId is required" });
+    const input = { ...req.query, ...(req.body?.data || req.body || {}) };
+    const { productId, variantid } = input;
+    const quantity = Number(input.quantity ?? 1);
+    if (!mongoose.isObjectIdOrHexString(productId) || !Number.isSafeInteger(quantity) || quantity < 1 ||
+        (variantid != null && typeof variantid !== "string")) {
+      return res.status(400).json({ status: false, message: "A valid product and quantity are required." });
     }
+    const product = await Product.findOne({ _id: productId, productStatus: 1 }).lean();
+    if (!product) return res.status(404).json({ status: false, message: "Product not found." });
 
-    const product = await Product.findOne({
-      _id: productId,
-      productStatus: 1,
-    }).lean();
-
-    if (!product) {
-      return res
-        .status(404)
-        .json({ status: false, message: "Product not found" });
-    }
-
-    // Price always comes from the database, never from the client
-    const price = Number(product.sellingPrice || product.price) || 0;
-    const productIdStr = String(product._id);
-    const categoryIdStr = String(product.categoryId || "");
-
-    // Live automatic offers only
-    const now = new Date();
-    const offers = await Offer.find({
-      isActive: true,
-      offerType: "AUTOMATIC",
-      validFrom: { $lte: now },
-      validTo: { $gte: now },
-    }).lean();
-
-    // Discount for one unit
-    const calcDiscount = (offer) => {
-      const value = Math.max(0, Number(offer.value) || 0);
-      let discount =
-        offer.discountType === "PERCENTAGE"
-          ? (price * value) / 100
-          : offer.discountType === "FLAT"
-            ? value
-            : 0;
-
-      if (
-        offer.maxDiscount != null &&
-        Number.isFinite(Number(offer.maxDiscount))
-      ) {
-        discount = Math.min(discount, Number(offer.maxDiscount));
-      }
-
-      discount = Math.min(price, Math.round(discount));
-      return {
-        discountAmount: discount,
-        offerPrice: Math.round(price - discount),
-      };
-    };
-
-    // One offer wins: biggest discount; on a tie, a product offer beats a category offer
-    const best = offers
-      .filter((offer) => quantity >= (Number(offer.minItems) || 1))
-      .filter((offer) => {
-        if (offer.target === "PRODUCTS") {
-          return (offer.applicableProducts || []).some(
-            (id) => String(id) === productIdStr
-          );
-        }
-        if (offer.target === "CATEGORY" || offer.target === "CATEGORIES") {
-          return (offer.applicableCategories || []).some(
-            (id) => String(id) === categoryIdStr
-          );
-        }
-        return false;
-      })
-      .map((offer) => ({ offer, ...calcDiscount(offer) }))
-      .filter((d) => d.discountAmount > 0)
-      .sort(
-        (a, b) =>
-          b.discountAmount - a.discountAmount ||
-          (b.offer.target === "PRODUCTS") - (a.offer.target === "PRODUCTS")
-      )[0];
-
-    const base = {
-      productId: productIdStr,
-      productName: product.productname,
-      price,
-      quantity,
-    };
-
-    if (!best) {
-      return res.json({
-        status: true,
-        data: {
-          ...base,
-          offer: "no",
-          discountAmount: 0,
-          offerPrice: price,
-          totalDiscount: 0,
-          lineTotal: price * quantity,
-        },
-      });
-    }
-
-    const { offer, discountAmount, offerPrice } = best;
-
+    const [catalog, offers] = await Promise.all([loadCatalogVariants([product]), getLiveOffers()]);
+    const option = resolveCartVariant(product, catalog.get(String(product._id)), variantid);
+    if (!option) return res.status(409).json({ status: false, message: "Choose a size or shade." });
     return res.json({
       status: true,
       data: {
-        ...base,
-        offer: "yes",
-        offerId: offer._id,
-        offerName: offer.name,
-        offerDescription: offer.description,
-        offerType: offer.offerType,
-        offerTarget: offer.target,
-        discountType: offer.discountType,
-        offerValue: offer.value,
-        minItems: offer.minItems || 1,
-        maxDiscount: offer.maxDiscount ?? null,
-        offerValidFrom: offer.validFrom,
-        offerValidTo: offer.validTo,
-        discountAmount,                          // per unit
-        offerPrice,                              // per unit, after the offer
-        totalDiscount: discountAmount * quantity,
-        lineTotal: offerPrice * quantity,
+        ...priceLine(product, quantity, offers, option),
+        productId: String(product._id),
+        productName: product.productname,
+        variantId: option.id,
+        available: quantity <= option.stock,
+        stock: option.stock,
       },
     });
   } catch (error) {
-    console.error("getProductOffer error:", error);
-    res.status(500).json({ status: false, message: "Internal Server Error" });
+    return next(error);
   }
 };
-
-
 
 const subcategorydetails = async (req, res) => {
 
@@ -3217,7 +3107,7 @@ const deletesitemap = async function (req, res) {
 
 const cart = async (req, res) => {
   try {
-    const { productid, quantity, type } = req.body?.data || req.body || {};
+    const { productid, variantid, lineId, quantity, type, scanId } = req.body?.data || req.body || {};
     const userid = res.locals.user_id;
 
 
@@ -3244,12 +3134,16 @@ const cart = async (req, res) => {
     if (type === "post") {
       const productQuantity = Number(quantity ?? 1);
       if (typeof productid !== "string" || !ObjectId.isValid(productid) ||
-          !Number.isSafeInteger(productQuantity) || productQuantity < 1) {
+          !Number.isSafeInteger(productQuantity) || productQuantity < 1 ||
+          (variantid != null && (typeof variantid !== "string" || variantid.length > 64))) {
         return res.status(400).json({ status: false, message: "A valid product ID and quantity are required." });
       }
+      const productId = String(new ObjectId(productid));
+      const assessmentId = await getCartAttribution(userid, scanId, { products: [productId] });
       const { cart, created } = await addProductsToCart(
-        userid, new Map([[String(new ObjectId(productid)), productQuantity]])
+        userid, new Map([[productId, productQuantity]]), assessmentId, new Map([[productId, variantid]])
       );
+      await markCartAddition(userid, assessmentId);
       return res.status(created ? 201 : 200).json({
         status: true,
         data: cart,
@@ -3257,57 +3151,47 @@ const cart = async (req, res) => {
       });
     }
 
-    if (type === "update") {
-      const q = Number(quantity);
-      if (!productid || !Number.isInteger(q) || q < 1) {
-        return res.status(400).json({ status: false, message: "Valid productid and quantity required" });
+    if (type === "update" || type === "delete") {
+      if (!mongoose.isObjectIdOrHexString(lineId || productid)) {
+        return res.status(400).json({ status: false, message: "A valid bag item is required." });
       }
-      const existCart = await Usercart.findOne({ userid });
-      const line = existCart?.product.find((i) => String(i.productid) === String(productid));
-      if (!line) return res.status(404).json({ status: false, message: "Product not in cart" });
-
-      const product = await Product.findOne({ _id: line.productid, productStatus: 1 }).select("quantity");
-      if (!product || q > Number(product.quantity)) {
-        return res.status(409).json({ status: false, message: "That quantity is unavailable." });
-      }
-      line.quantity = String(q);
-      await existCart.save();
-
-      return res.status(200).json({
-        status: true,
-        data: existCart,
-        message: "Cart updated successfully",
-      });
-    }
-
-    if (type === "delete") {
-      if (!productid) {
-        return res.status(400).json({
-          status: false,
-          message: "Product ID is required"
-        });
-      }
-
-      const existCart = await Usercart.findOne({ userid });
-
-      if (!existCart) {
-        return res.status(404).json({
-          status: false,
-          message: "Cart not found"
-        });
-      }
-
-      existCart.product = existCart.product.filter(
-        (item) => item.productid.toString() !== productid
+      const cart = await Usercart.findOne({ userid });
+      const lines = (cart?.product || []).filter((item) => lineId
+        ? String(item._id) === lineId
+        : String(item.productid) === productid && (variantid == null || String(item.variantId || "") === variantid)
       );
-
-      await existCart.save();
-
-      return res.status(200).json({
-        status: true,
-        data: existCart,
-        message: "Product removed from cart successfully"
-      });
+      if (!lines.length) return res.status(404).json({ status: false, message: "Product not in your bag." });
+      if (lines.length > 1) {
+        return res.status(409).json({ status: false, message: "Select the exact size or shade you want to change." });
+      }
+      const [line] = lines;
+      if (type === "delete") {
+        cart.product.pull(line._id);
+      } else {
+        const amount = Number(quantity);
+        if (!Number.isSafeInteger(amount) || amount < 1) {
+          return res.status(400).json({ status: false, message: "A valid quantity is required." });
+        }
+        const product = await Product.findOne({ _id: line.productid, productStatus: 1 }).lean();
+        const id = String(line.productid);
+        const options = product && (await loadCatalogVariants([product])).get(id);
+        const option = product && resolveCartVariant(product, options, line.variantId);
+        if (!option) return res.status(409).json({ status: false, message: "This size or shade is unavailable." });
+        const otherQuantity = cart.product.reduce((total, item) => {
+          if (String(item._id) === String(line._id) || String(item.productid) !== id) return total;
+          const existing = resolveCartVariant(product, options, item.variantId);
+          return existing && stockKey(id, existing) === stockKey(id, option)
+            ? total + (Number(item.quantity) || 0) : total;
+        }, 0);
+        if (amount + otherQuantity > option.stock) {
+          return res.status(409).json({ status: false, message: "That quantity is unavailable." });
+        }
+        line.variantId = option.id;
+        line.quantity = String(amount);
+        trimAttributions(line, amount);
+      }
+      await cart.save();
+      return res.json({ status: true, data: cart });
     }
 
     return res.status(400).json({

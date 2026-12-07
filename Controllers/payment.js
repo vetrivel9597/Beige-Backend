@@ -1,3 +1,6 @@
+const { planOrderStock, applyOrderStock, recordAllocations } = require("../services/orderStock");
+const { getCheckoutAttribution } = require("../services/aiAttribution");
+const { removePurchasedItems } = require("../services/cartProducts");
 var express = require('express');
 const Razorpay = require('razorpay')
 const PaymentDetail = require('../models/payment-details');
@@ -40,9 +43,9 @@ const ALLOWED_REASONS = [
 const generateReturnId = () =>
 	`RET-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
 
-// same product + size + shade = same order line
-const lineKey = (productId, size, shade) =>
-	`${String(productId)}|${size || ""}|${shade || ""}`;
+const lineKey = (productId, size, shade, variantId) =>
+  JSON.stringify([String(productId), variantId ? String(variantId) : "", size || "", shade || ""]);
+const returnError = (status, message) => Object.assign(new Error(message), { status });
 
 
 
@@ -455,16 +458,20 @@ exports.createOrder = async (req, res) => {
       return res.status(400).json({ status: false, message: "Order amount is too low to process." });
     }
 
-    const orderProducts = quote.lines.map(({ product, quantity, unitPrice, pricing }) => ({
+    const { source, perLine } = await getCheckoutAttribution(userId, quote.lines);
+    const orderProducts = quote.lines.map(({ item, product, variant, quantity, unitPrice, pricing }) => ({
+      aiAttributions: perLine.get(String(item._id)),
       productid: product._id,
+      variantId: variant.variantId || null,
+      sku: variant.sku || product.sku || "",
       category: product.category || "",
       productname: product.productname || "Product",
       productimages: product.productimages || [],
       productdetails: [{
         price: pricing.price,
         gstPrice: Number(product.gst_price || 0),
-        size: product.size || "",
-        shade: product.shade || "",
+        size: variant.size,
+        shade: variant.shade,
         quantity,
         discount_price: unitPrice,
         offerName: pricing?.offerName || "",
@@ -474,7 +481,14 @@ exports.createOrder = async (req, res) => {
     }));
 
     const checkoutSnapshot = {
+      allocateStock: true,
       product: orderProducts,
+      purchaseSource: source,
+      cartItems: quote.lines.map(({ item, quantity }) => ({
+        lineId: item._id,
+        quantity,
+        aiAttributions: item.aiAttributions || [],
+      })),
       delivery_Address: deliveryAddress,
       subtotal: quote.subtotal,
       offerDiscount: quote.offerDiscount,
@@ -490,12 +504,12 @@ exports.createOrder = async (req, res) => {
       totalAmount: quote.totalAmount,
     };
 
-    const invoiceId = `INV-${Date.now()}`;
+    const invoiceId = `INV-${Date.now()}-${crypto.randomBytes(6).toString("hex")}`;
 
     const razorpayOrder = await razorpay.orders.create({
       amount: amountInPaise,
       currency: "INR",
-      receipt: `receipt_${Date.now()}`,
+      receipt: invoiceId,
       notes: { userId: String(userId), invoiceId },
     });
 
@@ -514,6 +528,7 @@ exports.createOrder = async (req, res) => {
       message: "Payment order created successfully",
       data: {
         razorpayOrderId: razorpayOrder.id,
+        razorpayKeyId: process.env.RAZORPAY_KEY_ID,
         amount: razorpayOrder.amount,
         currency: razorpayOrder.currency,
         receipt: razorpayOrder.receipt,
@@ -651,49 +666,10 @@ exports.createOrder = async (req, res) => {
 
 exports.verifyPayment = async (req, res) => {
 	try {
-		const {
-			razorpay_order_id,
-			razorpay_payment_id,
-			razorpay_signature,
-			orderData,
-		} = req.body.data || {};
-
-
-		if (
-			!razorpay_order_id ||
-			!razorpay_payment_id ||
-			!razorpay_signature ||
-			!orderData
-		) {
-			return res.status(400).json({
-				success: false,
-				message: "Payment details and order data are required",
-			});
-		}
-
-		if (
-			!Array.isArray(orderData.product) ||
-			orderData.product.length === 0
-		) {
-			return res.status(400).json({
-				success: false,
-				message: "Order products are required",
-			});
-		}
-
-		if (
-			!orderData.delivery_Address ||
-			!orderData.delivery_Address.name ||
-			!orderData.delivery_Address.mobile ||
-			!orderData.delivery_Address.address
-		) {
-			return res.status(400).json({
-				success: false,
-				message: "Valid delivery address is required",
-			});
-		}
-
-
+    const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body?.data || req.body || {};
+    if ([razorpay_order_id, razorpay_payment_id, razorpay_signature].some((value) => typeof value !== "string" || !value)) {
+      return res.status(400).json({ success: false, message: "Payment details are required." });
+    }
 
 		const existingPayment = await PaymentDetail.findOne({
 			orderId: razorpay_order_id,
@@ -710,33 +686,6 @@ exports.verifyPayment = async (req, res) => {
         if (!checkoutData) {
             return res.status(409).json({ success: false, message: "Checkout details are missing. Please contact support." });
         }
-
-
-
-		const existingOrder = await Orders.findOne({
-			orderId: razorpay_order_id,
-		});
-
-		if (existingOrder) {
-			return res.status(200).json({
-				success: true,
-				message: "Order already created successfully",
-				data: {
-					order: existingOrder,
-					payment: existingPayment,
-				},
-			});
-		}
-
-		if (
-			existingPayment.status &&
-			existingPayment.status.toUpperCase() === "SUCCESS"
-		) {
-			return res.status(409).json({
-				success: false,
-				message: "Payment is successful but order record is missing. Please contact support.",
-			});
-		}
 
 
 
@@ -797,6 +746,36 @@ exports.verifyPayment = async (req, res) => {
 
 
 
+		const existingOrder = await Orders.findOne({
+			orderId: razorpay_order_id,
+		});
+
+		if (existingOrder) {
+      if (checkoutData.cartItems && existingPayment.status === "SUCCESS") {
+        await removePurchasedItems(existingPayment.userId, razorpay_order_id, checkoutData);
+      }
+			return res.status(200).json({
+				success: true,
+				message: "Order already created successfully",
+				data: {
+					order: existingOrder,
+					payment: existingPayment,
+				},
+			});
+		}
+
+		if (
+			existingPayment.status &&
+			existingPayment.status.toUpperCase() === "SUCCESS"
+		) {
+			return res.status(409).json({
+				success: false,
+				message: "Payment is successful but order record is missing. Please contact support.",
+			});
+		}
+
+
+
 		const payment = await razorpay.payments.fetch(
 			razorpay_payment_id
 		);
@@ -835,127 +814,104 @@ exports.verifyPayment = async (req, res) => {
 
 		const invoiceId = existingPayment.invoiceId;
 
-		const newOrder = await Orders.create({
-			userid: existingPayment.userId,
+    const writeOrder = async (session) => {
+      const existing = await Orders.findOne({ orderId: razorpay_order_id }).session(session || null);
+      if (existing) return { order: existing, created: false };
 
-			orderId: razorpay_order_id,
+      const allocations = session ? await planOrderStock(checkoutData.product, session) : undefined;
+      if (allocations) await applyOrderStock(allocations, razorpay_order_id, session);
+      const needsReview = allocations === null;
+      const recordedStatus = needsReview ? "PENDING" : "CONFIRMED";
+      const [order] = await Orders.create([{
+        userid: existingPayment.userId,
+        orderId: razorpay_order_id,
+        invoiceId,
+        paymentDetailId: existingPayment._id,
+        product: checkoutData.product,
+        delivery_Address: checkoutData.delivery_Address,
+        productStatus: needsReview ? "Pending" : "Confirmed",
+        orderStatus: recordedStatus,
+        stockStatus: session ? (needsReview ? "REVIEW" : "ALLOCATED") : undefined,
+        stockAllocations: recordAllocations(allocations),
+        paymentStatus: "PAID",
+        paymentMethod: payment.method || "RAZORPAY",
+        shippingCharge: Number(checkoutData.shippingCharge) || 0,
+        gstPercentage: Number(checkoutData.gstPercentage) || 0,
+        totalDiscount: Number(checkoutData.totalDiscount) || 0,
+        amount: Number(existingPayment.amount),
+        barcode: `BC-${razorpay_order_id}`,
+        couponDiscount: Number(checkoutData.couponDiscount) || 0,
+        couponDiscountAmount: Number(checkoutData.couponDiscountAmount) || 0,
+        promoCode: checkoutData.promoCode || "",
+        orderdate: new Date(),
+        deliveryStatus: needsReview ? "Pending stock review" : "Processing",
+        source: "WEBSITE",
+        purchaseSource: checkoutData.purchaseSource || "DIRECT",
+        subtotal: Number(checkoutData.subtotal) || 0,
+        taxAmount: Number(checkoutData.taxAmount) || 0,
+        statusHistory: [{
+          status: recordedStatus,
+          comment: needsReview ? "Payment received. Review stock before fulfillment." : "Payment verified and order placed successfully",
+          changedBy: existingPayment.userId,
+          changedAt: new Date(),
+        }],
+      }], session ? { session } : {});
 
-			invoiceId,
+      const paid = {
+        paymentId: razorpay_payment_id, signature: razorpay_signature,
+        status: "SUCCESS", invoice: invoiceId, barcode: order.barcode,
+      };
+      await PaymentDetail.updateOne({ _id: existingPayment._id }, { $set: paid }, session ? { session } : {});
+      Object.assign(existingPayment, paid);
+      const delivery = await Delivery.findOneAndUpdate(
+        { orderId: razorpay_order_id },
+        { $setOnInsert: {
+          userid: existingPayment.userId,
+          deliveryStatus: "Ordered",
+          statusHistory: [{
+            deliveryStatus: "Ordered",
+            message: needsReview ? "Payment received; waiting for stock review." : "Your order has been placed successfully",
+          }],
+        } },
+        { upsert: true, new: true, ...(session && { session }) }
+      );
+      return { order, delivery, created: true };
+    };
 
-			paymentDetailId: existingPayment._id,
+    let result;
+    if (checkoutData.allocateStock) {
+      result = await mongoose.connection.transaction(writeOrder);
+    } else {
+      result = await writeOrder();
+    }
+    const { order: newOrder, delivery, created } = result;
 
-			product: checkoutData.product,
+    if (created && checkoutData.couponId) {
+      try {
+        await CouponUsage.create({
+          couponId: checkoutData.couponId,
+          userId: res.locals.user_id,
+          orderId: newOrder._id,
+          orderNumber: invoiceId,
+          discountAmount: Number(checkoutData.couponDiscountAmount) || 0,
+        });
+        await Coupon.findByIdAndUpdate(checkoutData.couponId, { $inc: { usedCount: 1 } });
+      } catch (error) {
+        console.error("Coupon usage recording failed:", error.message);
+      }
+    }
 
-			delivery_Address: checkoutData.delivery_Address,
-
-			productStatus: "Confirmed",
-
-			orderStatus: "CONFIRMED",
-
-			paymentStatus: "PAID",
-
-			paymentMethod: payment.method || "RAZORPAY",
-
-			shippingCharge: Number(checkoutData.shippingCharge) || 0,
-
-			gstPercentage: Number(checkoutData.gstPercentage) || 0,
-
-			totalDiscount: Number(checkoutData.totalDiscount) || 0,
-
-			amount: Number(existingPayment.amount),
-
-			barcode: `BC-${razorpay_order_id}`,
-
-			couponDiscount: Number(checkoutData.couponDiscount) || 0,
-
-			couponDiscountAmount:
-				Number(checkoutData.couponDiscountAmount) || 0,
-
-			promoCode: checkoutData.promoCode || "",
-
-			orderdate: new Date(),
-
-			deliveryDate: null,
-
-			deliveryStatus: "Processing",
-
-			source: "WEBSITE",
-
-			subtotal: Number(checkoutData.subtotal) || 0,
-
-			taxAmount: Number(checkoutData.taxAmount) || 0,
-
-			statusHistory: [
-				{
-					status: "CONFIRMED",
-					comment: "Payment verified and order placed successfully",
-					changedBy: existingPayment.userId,
-					changedAt: new Date(),
-				},
-			],
-		});
-
-		if (checkoutData.couponId) {
-			try {
-				await CouponUsage.create({
-					couponId: checkoutData.couponId,
-					userId: res.locals.user_id,
-					orderId: newOrder._id,
-					orderNumber: invoiceId,
-					discountAmount: Number(checkoutData.couponDiscountAmount) || 0,
-				});
-				await Coupon.findByIdAndUpdate(checkoutData.couponId, { $inc: { usedCount: 1 } });
-			} catch (couponUsageError) {
-				console.error("COUPON USAGE RECORD ERROR:", couponUsageError);
-			}
-		}
-
-
-
-		let delivery = await Delivery.findOne({
-			orderId: razorpay_order_id,
-		});
-
-		if (!delivery) {
-			delivery = await Delivery.create({
-				orderId: razorpay_order_id,
-
-				userid: existingPayment.userId,
-
-				deliveryStatus: "Ordered",
-
-				statusHistory: [
-					{
-						deliveryStatus: "Ordered",
-						message: "Your order has been placed successfully",
-					},
-				],
-			});
-		}
-
-
-
-		existingPayment.paymentId = razorpay_payment_id;
-
-		existingPayment.signature = razorpay_signature;
-
-		existingPayment.status = "SUCCESS";
-
-		existingPayment.invoice = invoiceId;
-
-		existingPayment.barcode = newOrder.barcode;
-
-		await existingPayment.save();
-		await Cart.updateOne(
-			{ userid: res.locals.user_id },
-			{ $set: { product: [], promoCode: "", CouponDiscount: 0 } }
-		);
+    try {
+      await removePurchasedItems(existingPayment.userId, razorpay_order_id, checkoutData);
+    } catch (error) {
+      console.error("Verified order cart cleanup failed:", error.message);
+    }
 
 
 
 		return res.status(200).json({
 			success: true,
-			message: "Payment verified and order created successfully",
+			message: newOrder.stockStatus === "REVIEW" ? "Payment received. Your order is awaiting stock review." : "Payment verified and order created successfully",
 
 			data: {
 				order: newOrder,
@@ -1383,188 +1339,84 @@ exports.deleteDelivery = async (req, res) => {
 
 
 exports.returnOrders = async (req, res) => {
-	try {
-		const body = req.body?.data || req.body;
-		const { orderId, items, reason, description } = body;
+  try {
+    const { orderId, items, reason, description } = req.body?.data || req.body || {};
+    if (typeof orderId !== "string" || !mongoose.isValidObjectId(orderId) ||
+        !Array.isArray(items) || !items.length || items.length > 100 || !ALLOWED_REASONS.includes(reason)) {
+      return res.status(400).json({ status: false, message: "Provide a valid order, return items and reason." });
+    }
 
-		if (!orderId || !Array.isArray(items) || items.length === 0 || !reason) {
-			return res.status(400).json({
-				status: false,
-				message: "orderId, items and reason are required",
-			});
-		}
+    const createdReturn = await mongoose.connection.transaction(async (session) => {
+      const order = await Orders.findOne({ _id: orderId, userid: res.locals.user_id }).session(session);
+      if (!order) throw returnError(404, "Order not found");
+      if (String(order.deliveryStatus).toLowerCase() !== "delivered") {
+        throw returnError(400, "Only delivered orders can be returned");
+      }
+      const deliveredAt = order.deliveredAt || order.deliveryDate;
+      if (!deliveredAt || Date.now() - deliveredAt.getTime() > RETURN_WINDOW_DAYS * 86400000) {
+        throw returnError(400, `Returns must be requested within ${RETURN_WINDOW_DAYS} days of delivery.`);
+      }
 
-		if (!mongoose.Types.ObjectId.isValid(orderId)) {
-			return res.status(400).json({
-				status: false,
-				message: "Invalid order id",
-			});
-		}
+      // Serialize simultaneous requests before counting the units already requested.
+      await Orders.updateOne({ _id: order._id }, { $inc: { returnRequestRevision: 1 } }, { session });
+      const previousReturns = await Return.find({ orderId: order._id, status: { $ne: "REJECTED" } })
+        .select("items").session(session).lean();
+      const reserved = new Map();
+      for (const previous of previousReturns) {
+        for (const item of previous.items) {
+          const key = lineKey(item.productId, item.size, item.shade, item.variantId);
+          reserved.set(key, (reserved.get(key) || 0) + item.quantity);
+        }
+      }
 
-		if (!ALLOWED_REASONS.includes(reason)) {
-			return res.status(400).json({
-				status: false,
-				message: "Invalid return reason",
-			});
-		}
+      const orderLines = order.product.flatMap((product) => product.productdetails.map((detail) => ({ product, detail })));
+      const returnItems = items.map((item) => {
+        const quantity = Number(item?.quantity);
+        if (!Number.isSafeInteger(quantity) || quantity < 1) throw returnError(400, "Enter a valid return quantity.");
+        const matches = orderLines.filter(({ product, detail }) =>
+          String(product.productid) === item.productId &&
+          (!item.variantId || String(product.variantId) === item.variantId) &&
+          (detail.size || "") === (item.size || "") && (detail.shade || "") === (item.shade || "")
+        );
+        if (matches.length !== 1) throw returnError(400, "Select a specific item from this order.");
+        const [{ product, detail }] = matches;
+        const key = lineKey(product.productid, detail.size, detail.shade, product.variantId);
+        const remaining = detail.quantity - (reserved.get(key) || 0);
+        if (quantity > remaining) {
+          throw returnError(400, remaining > 0
+            ? `Only ${remaining} of ${product.productname} can still be returned.`
+            : `${product.productname} has already been requested for return.`);
+        }
+        reserved.set(key, (reserved.get(key) || 0) + quantity);
+        const unitPrice = Number(detail.price || 0);
+        return {
+          productId: product.productid, productName: product.productname, variantId: product.variantId || null,
+          size: detail.size || "", shade: detail.shade || "", quantity,
+          unitPrice, returnAmount: Math.round(unitPrice * quantity * 100) / 100,
+        };
+      });
 
-		const order = await Orders.findOne({ _id: orderId, userid: res.locals.user_id });
+      const [created] = await Return.create([{
+        returnId: generateReturnId(),
+        orderId: order._id,
+        orderNumber: order.orderId,
+        userid: order.userid,
+        items: returnItems,
+        reason,
+        description: typeof description === "string" ? description.trim() : "",
+        eligibility: { eligible: true, reason: "Order delivered and within return window" },
+        status: "REQUESTED",
+        timeline: [{ status: "REQUESTED", message: "Return requested by customer" }],
+      }], { session });
+      return created;
+    });
 
-		if (!order) {
-			return res.status(404).json({
-				status: false,
-				message: "Order not found",
-			});
-		}
-
-		if (String(order.deliveryStatus).toLowerCase() !== "delivered") {
-			return res.status(400).json({
-				status: false,
-				message: "Only delivered orders can be returned",
-			});
-		}
-
-
-		const deliveredAt = order.deliveredAt || order.deliveryDate;
-
-		if (deliveredAt) {
-			const daysSinceDelivery =
-				(Date.now() - new Date(deliveredAt).getTime()) / (1000 * 60 * 60 * 24);
-
-			if (daysSinceDelivery > RETURN_WINDOW_DAYS) {
-				return res.status(400).json({
-					status: false,
-					message: `Return window of ${RETURN_WINDOW_DAYS} days has expired`,
-				});
-			}
-		}
-
-
-		const previousReturns = await Return.find({
-			orderId: order._id,
-			status: { $ne: "REJECTED" },
-		}).lean();
-
-		const alreadyReturned = {};
-
-		previousReturns.forEach((ret) => {
-			(ret.items || []).forEach((it) => {
-				const key = lineKey(it.productId, it.size, it.shade);
-				alreadyReturned[key] = (alreadyReturned[key] || 0) + it.quantity;
-			});
-		});
-
-
-		const returnItems = [];
-		const requestedInThisCall = {};
-
-		for (const item of items) {
-			const quantity = Number(item.quantity);
-
-			if (!Number.isInteger(quantity) || quantity < 1) {
-				return res.status(400).json({
-					status: false,
-					message: `Invalid quantity for ${item.productName || "product"}`,
-				});
-			}
-
-			let orderedProduct = null;
-			let orderedDetail = null;
-
-			for (const p of order.product || []) {
-				if (String(p.productid) !== String(item.productId)) continue;
-
-				const detail = (p.productdetails || []).find(
-					(d) =>
-						(d.size || "") === (item.size || "") &&
-						(d.shade || "") === (item.shade || "")
-				);
-
-				if (detail) {
-					orderedProduct = p;
-					orderedDetail = detail;
-					break;
-				}
-			}
-
-			if (!orderedProduct || !orderedDetail) {
-				return res.status(400).json({
-					status: false,
-					message: `${item.productName || "Product"} was not found in this order`,
-				});
-			}
-
-			const key = lineKey(item.productId, item.size, item.shade);
-
-			const used =
-				(alreadyReturned[key] || 0) + (requestedInThisCall[key] || 0);
-
-			const available = orderedDetail.quantity - used;
-
-			if (quantity > available) {
-				return res.status(400).json({
-					status: false,
-					message:
-						available > 0
-							? `Only ${available} of ${orderedProduct.productname} can still be returned`
-							: `${orderedProduct.productname} has already been requested for return`,
-				});
-			}
-
-			requestedInThisCall[key] = (requestedInThisCall[key] || 0) + quantity;
-
-			const unitPrice = Number(orderedDetail.price || 0);
-
-			returnItems.push({
-				productId: orderedProduct.productid,
-				productName: orderedProduct.productname,
-				variantId: orderedProduct.variantId || null,
-				size: orderedDetail.size || "",
-				shade: orderedDetail.shade || "",
-				quantity,
-				unitPrice,
-				returnAmount: unitPrice * quantity,
-			});
-		}
-
-		const createdReturn = await Return.create({
-			returnId: generateReturnId(),
-			orderId: order._id,
-			orderNumber: order.orderId,
-			userid: order.userid,
-			items: returnItems,
-			reason,
-			description: String(description || "").trim(),
-
-			eligibility: {
-				eligible: true,
-				reason: "Order delivered and within return window",
-				checkedAt: new Date(),
-			},
-
-			status: "REQUESTED",
-
-			timeline: [
-				{
-					status: "REQUESTED",
-					message: "Return requested by customer",
-					changedBy: null,
-					changedAt: new Date(),
-				},
-			],
-		});
-
-		return res.status(201).json({
-			status: true,
-			message: "Return request submitted successfully",
-			data: createdReturn,
-		});
-	} catch (error) {
-		console.error("returnOrders error:", error);
-
-		return res.status(500).json({
-			status: false,
-			message: error.message,
-		});
-	}
+    return res.status(201).json({
+      status: true, message: "Return request submitted successfully", data: createdReturn,
+    });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ status: false, message: error.message });
+    console.error("returnOrders error:", error);
+    return res.status(500).json({ status: false, message: "Failed to submit return request." });
+  }
 };

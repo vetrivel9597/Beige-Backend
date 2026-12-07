@@ -1,3 +1,4 @@
+const { getAssessmentConversions } = require("../../services/aiAttribution");
 const mongoose = require("mongoose");
 
 const Order = require("../../models/Orders");
@@ -370,10 +371,13 @@ exports.getCustomersReport = async (req, res) => {
 
 exports.getAIReport = async (req, res) => {
   try {
-    const scans = await AIAnalysis.find(getDateQuery(req, ["createdAt"]))
-      .select("mode analysis.skinAnalysis.visibleConcerns makeup.foundationAnalysis.suitability createdAt feedback.assessment")
-      .sort({ createdAt: -1 })
-      .lean();
+    const query = getDateQuery(req, ["createdAt"]);
+    const [scans, conversions] = await Promise.all([
+      AIAnalysis.find(query)
+        .select("mode analysis.skinAnalysis.visibleConcerns makeup.foundationAnalysis.suitability createdAt feedback.assessment")
+        .sort({ createdAt: -1 }).lean(),
+      getAssessmentConversions(query),
+    ]);
     const totalScans = scans.filter((scan) => scan.mode === "skin").length;
     const isFlagged = (scan) => ["INACCURATE", "SAFETY_CONCERN"].includes(scan.feedback?.assessment);
     const rows = scans.map((scan) => {
@@ -392,6 +396,7 @@ exports.getAIReport = async (req, res) => {
     });
 
     return sendReport(res, {
+      ...conversions,
       totalScans,
       totalFeedback: scans.filter((scan) => scan.feedback?.assessment).length,
       flaggedScans: scans.filter(isFlagged).length,

@@ -1,3 +1,4 @@
+const { getAssessmentConversions } = require("../../services/aiAttribution");
 const { Types } = require("mongoose");
 const Admin = require("../../models/adminModule");
 const Product = require("../../models/Product");
@@ -53,7 +54,7 @@ exports.dashboard = async (req, res, next) => {
     const { query, from, to } = range;
 
     const [totalProducts, totalCategories, totalCollections, totalWarehouses, totalSubAdmins, inventory,
-      lowStockItems, outOfStockItems, orders, revenue, scanDays, newCustomers, dispatches, returns, reviews, flags] =
+      lowStockItems, outOfStockItems, orders, revenue, scanDays, newCustomers, dispatches, returns, reviews, flags, conversions] =
       await Promise.all([
         canView("PRODUCT") ? Product.countDocuments() : undefined,
         canView("CATEGORY") ? Category.countDocuments() : undefined,
@@ -92,6 +93,7 @@ exports.dashboard = async (req, res, next) => {
         canView("RETURNS") ? Return.countDocuments({ status: "REQUESTED" }) : undefined,
         canView("REVIEWS") ? Review.countDocuments({ status: "PENDING" }) : undefined,
         seeAI ? AIAnalysis.countDocuments({ "feedback.assessment": { $in: ["INACCURATE", "SAFETY_CONCERN"] } }) : undefined,
+        seeAI ? getAssessmentConversions({ createdAt: query }) : undefined,
       ]);
 
     const revenueDays = revenue?.[0]?.days || [];
@@ -113,6 +115,7 @@ exports.dashboard = async (req, res, next) => {
           paidRevenue: seeFinance ? revenueTotal : undefined,
           averageOrderValue: seeFinance ? (paidCount ? revenueTotal / paidCount : 0) : undefined,
           newCustomers, skinScans: scanTotal("skin"), makeupScans: scanTotal("makeup"),
+          scanToCart: conversions?.scanToCart, scanToPurchase: conversions?.scanToPurchase,
         },
         charts: {
           orders: orders?.map((row) => ({ label: row._id, value: row.count })),

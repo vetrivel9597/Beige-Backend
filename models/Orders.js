@@ -35,6 +35,12 @@ const OrderProductSchema = new Schema(
     productname: { type: String, default: "" },
     productimages: { type: [Schema.Types.Mixed], default: [] },
     sku: { type: String, default: "" },
+    aiAttributions: [{
+      _id: false,
+      scanId: { type: Schema.Types.ObjectId, ref: "AIAnalysis", required: true },
+      mode: { type: String, enum: ["skin", "makeup"], required: true },
+      quantity: { type: Number, required: true, min: 1 },
+    }],
 
     productdetails: [
       {
@@ -155,6 +161,17 @@ const OrderSchema = new Schema(
       default: () => ({}),
     },
 
+    stockStatus: { type: String, enum: ["ALLOCATED", "REVIEW"] },
+    returnRequestRevision: { type: Number, default: 0, select: false },
+    stockAllocations: [{
+      _id: false,
+      source: { type: String, enum: ["product", "variant", "embedded", "batch"], required: true },
+      productId: { type: Schema.Types.ObjectId, required: true },
+      variantId: Schema.Types.ObjectId,
+      inventoryId: Schema.Types.ObjectId,
+      quantity: { type: Number, required: true, min: 1 },
+      returnedQuantity: { type: Number, default: 0, min: 0 },
+    }],
     orderStatus: {
       type: String,
       enum: [
@@ -305,6 +322,7 @@ const OrderSchema = new Schema(
       default: [],
     },
 
+    purchaseSource: { type: String, enum: ["DIRECT", "SKIN_AI", "LOOK_AI", "MIXED"], default: "DIRECT" },
     source: {
       type: String,
       enum: ["WEBSITE", "ADMIN", "OTHER"],
@@ -333,5 +351,7 @@ OrderSchema.index({ invoiceId: 1 }, { unique: true });
 OrderSchema.index({ userid: 1, orderdate: -1 });
 OrderSchema.index({ orderStatus: 1, orderdate: -1 });
 OrderSchema.index({ paymentStatus: 1, orderdate: -1 });
+OrderSchema.index({ "product.aiAttributions.scanId": 1, paymentStatus: 1 });
+OrderSchema.index({ purchaseSource: 1, orderdate: -1 });
 
 module.exports = mongoose.model("Order", OrderSchema);

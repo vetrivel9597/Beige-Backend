@@ -1,3 +1,4 @@
+const { Types } = require("mongoose");
 
 const AuditLog = require("../models/AuditLog");
 
@@ -26,18 +27,18 @@ const sanitizeData = (value) => {
     return value.map((item) => sanitizeData(item));
   }
 
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  }
+
+  if (value instanceof Types.ObjectId) {
+    return value.toHexString();
+  }
+
   if (typeof value === "object") {
-    const cleaned = {};
-
-    Object.keys(value).forEach((key) => {
-      if (sensitiveFields.includes(key.toLowerCase())) {
-        cleaned[key] = "[REDACTED]";
-      } else {
-        cleaned[key] = sanitizeData(value[key]);
-      }
-    });
-
-    return cleaned;
+    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [
+      key, sensitiveFields.includes(key.toLowerCase()) ? "[REDACTED]" : sanitizeData(entry),
+    ]));
   }
 
   return value;

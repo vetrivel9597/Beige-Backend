@@ -1,3 +1,4 @@
+const AISafety = require("../Controllers/AdminController/AISafetyController");
 const LookRecipes = require("../Controllers/LookRecipesController");
 const express = require("express");
 const router = express.Router();
@@ -595,6 +596,11 @@ router.delete(
   ProductVariant.deleteProductVariant,
 );
 
+router.use("/api/admin/v1/ai", require("./aiAdminRoute"));
+
+router.get("/ai-safety-rules", AuthAdmin, CheckAdminPermission("AI_SAFETY", "view"), AISafety.getRules);
+router.put("/ai-safety-rules", AuthAdmin, CheckAdminPermission("AI_SAFETY", "edit"), AISafety.setRules);
+
 router.get("/look-recipes", AuthAdmin, CheckAdminPermission("LOOK_AI", "view"), LookRecipes.adminList);
 router.post("/look-recipes", AuthAdmin, CheckAdminPermission("LOOK_AI", "create"), LookRecipes.save);
 router.put("/look-recipes/:id", AuthAdmin, CheckAdminPermission("LOOK_AI", "edit"), LookRecipes.save);
@@ -628,6 +634,7 @@ router.post(
   AuthAdmin, CheckAdminPermission("PRODUCT", "create"),
   ProductAiTags.createProductAiTags,
 );
+router.get("/ai-tag-options", AuthAdmin, CheckAdminPermission("PRODUCT", "view"), ProductAiTags.getTagOptions);
 router.get("/getproduct-ai-tags", AuthAdmin, CheckAdminPermission("PRODUCT", "view"), ProductAiTags.getAllProductAiTags);
 router.put(
   "/updateproduct-ai-tags/:productId",
@@ -640,6 +647,7 @@ router.delete(
   ProductAiTags.deleteProductAiTags,
 );
 
+router.get("/get-inventory-variants/:productId", AuthAdmin, CheckAdminPermission("INVENTORY", "view"), InventoryController.getVariants);
 router.get("/get-inventory", AuthAdmin, CheckAdminPermission("INVENTORY", "view"), InventoryController.getInventory);
 router.get(
   "/get-inventory/:id",
@@ -737,6 +745,7 @@ router.post(
   ReturnController.scheduleReturnPickup,
 );
 router.put("/receive-return/:id", AuthAdmin, CheckAdminPermission("RETURNS", "edit"), ReturnController.receiveReturn);
+router.get("/return-restock-warehouses", AuthAdmin, CheckAdminPermission("RETURNS", "edit"), ReturnController.listRestockWarehouses);
 router.post(
   "/issue-return-refund/:id",
   AuthAdmin, CheckAdminPermission("RETURNS", "edit"),

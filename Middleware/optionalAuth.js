@@ -16,9 +16,9 @@ module.exports = async function optionalAuth(req, res, next) {
     if (!userId) return res.status(401).json({ status: false, message: 'Your login session is invalid. Please sign in again.' });
     const [storedToken, user] = await Promise.all([
       Token.findOne({ token }).select('_id'),
-      User.findOne({ _id: userId, isBlocked: { $ne: true } }).select('_id'),
+      User.findOne({ _id: userId, isBlocked: { $ne: true } }).select('_id authVersion'),
     ]);
-    if (!storedToken || !user) return res.status(401).json({ status: false, message: 'Your login session has expired. Please sign in again.' });
+    if (!storedToken || !user || (user.authVersion || 0) !== (decoded.authVersion || 0)) return res.status(401).json({ status: false, message: 'Your login session has expired. Please sign in again.' });
     req.authUserId = user._id;
     return next();
   } catch (error) {

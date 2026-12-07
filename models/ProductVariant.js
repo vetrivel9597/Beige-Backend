@@ -44,6 +44,7 @@ const ProductVariantSchema = new mongoose.Schema(
           b: { type: Number, required: true },
         },
         undertone: { type: String, required: true, enum: ["warm", "cool", "neutral", "olive"] },
+        colorFamily: { type: String, default: "" },
         depth: { type: Number, required: true, min: 1, max: 10 },
         finish: { type: String, required: true, enum: ["matte", "dewy", "satin", "shimmer"] },
         swatchUrl: { type: String, default: "" },
@@ -58,6 +59,7 @@ const ProductVariantSchema = new mongoose.Schema(
   },
   {
     timestamps: true,
+    optimisticConcurrency: true,
   }
 );
 

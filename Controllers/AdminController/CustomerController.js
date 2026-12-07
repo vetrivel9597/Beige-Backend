@@ -1,3 +1,4 @@
+const { sendPasswordReset } = require("../../services/customerPasswordReset");
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
@@ -14,7 +15,6 @@ const PrivacyRequest = require("../../models/PrivacyRequestModel");
 const sendEmail = require("../../utils/sendEmail");
 
 const INACTIVE_DAYS = Number(process.env.CUSTOMER_INACTIVE_DAYS) || 90;
-const RESET_LINK_MINUTES = 30;
 const EXPORT_LINK_MINUTES = 10;
 const ALLOWED_TAGS = ["VIP", "WHOLESALE"];
 
@@ -180,7 +180,6 @@ const summariseAnalysis = (item) => {
 
 const mapAiHistory = (items) =>
     items.map((item) => {
-        const source = item.mode === "skin" ? item.analysis : item.makeup;
         const optedIn = item.customerOptedIn === true;
 
         return {
@@ -191,8 +190,7 @@ const mapAiHistory = (items) =>
             consentedAt: item.consentedAt,
             result: summariseAnalysis(item),
             customerOptedIn: optedIn,
-            // Face images are only exposed when the customer opted in
-            image: optedIn ? source?.imageUrl || source?.image || null : null,
+            image: null,
         };
     });
 
@@ -535,86 +533,20 @@ exports.blockCustomer = (req, res) => updateBlockStatus(req, res, true);
 
 exports.unblockCustomer = (req, res) => updateBlockStatus(req, res, false);
 
-exports.sendResetPasswordLink = async (req, res) => {
+exports.sendResetPasswordLink = async (req, res, next) => {
     try {
         const { id } = req.params;
-
-        if (!isValidObjectId(id)) {
-            return res.status(400).json({
-                status: false,
-                message: "Invalid customer ID",
-            });
+        if (!isValidObjectId(id)) return res.status(400).json({ status: false, message: "Invalid customer ID" });
+        const user = await User.findById(id).select("email isBlocked");
+        if (!user) return res.status(404).json({ status: false, message: "Customer not found" });
+        if (user.isBlocked || !user.email) {
+            return res.status(409).json({ status: false, message: "This customer is unable to receive a password reset." });
         }
-
-        const user = await User.findById(id).select("email username");
-
-        if (!user) {
-            return res.status(404).json({
-                status: false,
-                message: "Customer not found",
-            });
+        if (!(await sendPasswordReset(user))) {
+            return res.status(409).json({ status: false, message: "This customer is unable to receive a password reset." });
         }
-
-        if (!user.email) {
-            return res.status(400).json({
-                status: false,
-                message: "Customer has no registered email",
-            });
-        }
-
-        const token = crypto.randomBytes(32).toString("hex");
-
-        await User.updateOne(
-            { _id: id },
-            {
-                $set: {
-                    passwordResetTokenHash: sha256(token),
-                    passwordResetExpires: new Date(
-                        Date.now() + RESET_LINK_MINUTES * 60 * 1000
-                    ),
-                },
-            }
-        );
-
-        const link = `${process.env.FRONTEND_URL}/reset-password/${token}`;
-
-        try {
-            await sendEmail({
-                to: user.email,
-                subject: "Reset your password",
-                html: `
-          <p>Hello ${user.username || "there"},</p>
-          <p>Click the link below to reset your password. It expires in ${RESET_LINK_MINUTES} minutes.</p>
-          <p><a href="${link}">${link}</a></p>
-          <p>If you did not expect this email, you can ignore it.</p>`,
-            });
-        } catch (mailError) {
-            // Do not leave a usable token behind if the email was not sent
-            await User.updateOne(
-                { _id: id },
-                { $set: { passwordResetTokenHash: "", passwordResetExpires: null } }
-            );
-
-            console.error("RESET PASSWORD EMAIL ERROR:", mailError);
-
-            return res.status(502).json({
-                status: false,
-                message: "Could not send the reset email",
-            });
-        }
-
-        return res.status(200).json({
-            status: true,
-            message: "Password reset link sent successfully",
-        });
-    } catch (error) {
-        console.error("RESET PASSWORD LINK ERROR:", error);
-
-        return res.status(500).json({
-            status: false,
-            message: error.message || "Failed to send password reset link",
-        });
-    }
+        return res.json({ status: true, message: "Password reset link sent successfully" });
+    } catch (error) { return next(error); }
 };
 
 exports.addNote = async (req, res) => {
@@ -801,7 +733,7 @@ const generateCustomerExport = async (userId, requestId) => {
         const [orders, wishlist, aiHistory, siteAddresses, reviews] = await Promise.all([
             Order.find({ userid: userId }).lean(),
             Wishlist.find({ userId }).lean(),
-            AIAnalysis.find({ userId }).lean(),
+            AIAnalysis.find({ userId }).select("-feedback.reviewStatus -feedback.cause -feedback.reviewNotes -feedback.reviewedAt").lean(),
             SiteAddress.find({ userId }).lean(),
             getReviews(userId),
         ]);

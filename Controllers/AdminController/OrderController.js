@@ -1,3 +1,4 @@
+const { planOrderStock, applyOrderStock, recordAllocations } = require("../../services/orderStock");
 const mongoose = require("mongoose");
 const Order = require("../../models/Orders");
 const PaymentDetail = require("../../models/payment-details");
@@ -147,6 +148,10 @@ const updateOrderStatus = async ({
       return sendError(res, 400, "Order is already delivered");
     }
 
+    if (order.stockStatus === "REVIEW") {
+      return sendError(res, 409, "Resolve the stock review before processing this order.");
+    }
+
     order.orderStatus = status;
 
     // Keep legacy fields synchronized
@@ -189,6 +194,7 @@ exports.getOrders = async (req, res) => {
       status = "",
       paymentStatus = "",
       paymentMethod = "",
+      purchaseSource = "",
       startDate = "",
       endDate = "",
     } = req.query;
@@ -204,6 +210,12 @@ exports.getOrders = async (req, res) => {
 
 
     const baseFilter = {};
+    if (purchaseSource) {
+      if (!["DIRECT", "SKIN_AI", "LOOK_AI", "MIXED"].includes(purchaseSource)) {
+        return sendError(res, 400, "Invalid purchase source");
+      }
+      baseFilter.purchaseSource = purchaseSource === "DIRECT" ? { $in: ["DIRECT", null] } : purchaseSource;
+    }
 
     if (startDate || endDate) {
       baseFilter.orderdate = {};
@@ -497,6 +509,8 @@ exports.getOrders = async (req, res) => {
           internalNotes: 1,
           statusHistory: 1,
           source: 1,
+          purchaseSource: 1,
+          stockStatus: 1,
           cancelReason: 1,
           refundAmount: 1,
           invoice: 1,
@@ -761,6 +775,41 @@ exports.getOrder = async (req, res) => {
 
 
 exports.confirmOrder = async (req, res) => {
+  const { id } = req.params;
+  if (!isValidId(id)) return sendError(res, 400, "Invalid order ID");
+  try {
+    if (await Order.exists({ _id: id, stockStatus: "REVIEW" })) {
+      const result = await mongoose.connection.transaction(async (session) => {
+        const order = await Order.findOne({
+          _id: id, stockStatus: "REVIEW", paymentStatus: "PAID", orderStatus: "PENDING",
+        }).session(session);
+        if (!order) return "changed";
+        const allocations = await planOrderStock(order.product, session);
+        if (!allocations) return "unavailable";
+        await applyOrderStock(allocations, order.orderId, session);
+        order.set({
+          stockStatus: "ALLOCATED",
+          stockAllocations: recordAllocations(allocations),
+          orderStatus: "CONFIRMED",
+          productStatus: "Confirmed",
+          deliveryStatus: "Processing",
+        });
+        order.statusHistory.push({
+          status: "CONFIRMED", comment: "Stock allocated after review.",
+          changedBy: getAdminId(req), changedAt: new Date(),
+        });
+        await order.save({ session });
+        return "confirmed";
+      });
+      if (result !== "confirmed") {
+        return sendError(res, 409, result === "unavailable" ? "Stock is still unavailable." : "This order changed. Refresh and try again.");
+      }
+      return res.json({ status: true, message: "Stock allocated and order confirmed.", data: { order: await getOrderById(id) } });
+    }
+  } catch (error) {
+    console.error("Stock review confirmation failed:", error.message);
+    return sendError(res, 500, "Unable to confirm stock.");
+  }
   return updateOrderStatus({
     req,
     res,

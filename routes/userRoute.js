@@ -1,3 +1,4 @@
+const { publicConfig, requireEnabled } = require("../services/aiAvailability");
 const LookRecipes = require("../Controllers/LookRecipesController");
 var express = require("express");
 var router = express.Router();
@@ -33,6 +34,7 @@ require('../config/environment');
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
+    files: 3,
     fileSize: 50 * 1024 * 1024,
   },
   fileFilter: (req, file, cb) => {
@@ -59,16 +61,25 @@ const upload = multer({
   },
 });
 
-const aiMediaUpload = (req, res, next) => {
-  upload.single("image")(req, res, (error) => {
-    if (!error) return next();
-
+function checkedAiUpload(readFiles, normalize = () => {}) {
+  return (req, res, next) => readFiles(req, res, (error) => {
+    if (!error) {
+      normalize(req);
+      return next();
+    }
     const message = error instanceof multer.MulterError && error.code === "LIMIT_FILE_SIZE"
       ? "Upload file must be 50 MB or smaller."
       : error.message || "Unable to receive the uploaded media.";
     return res.status(400).json({ success: false, message });
   });
-};
+}
+
+const aiMediaUpload = checkedAiUpload(upload.fields([
+  { name: "image", maxCount: 1 }, { name: "reference", maxCount: 1 },
+]), (req) => { req.file = req.files?.image?.[0]; });
+const skinMediaUpload = checkedAiUpload(upload.fields(
+  ["image", "left", "right", "frame2", "frame3"].map((name) => ({ name, maxCount: 1 }))
+), (req) => { req.file = req.files?.image?.[0]; });
 
 
 // Public, read-only views of content managed in the admin CMS.
@@ -193,9 +204,10 @@ router.post('/api/account/deletion-request', userauth, async (req, res, next) =>
     return res.json({ status: true, request });
   } catch (error) { return next(error); }
 });
-router.get('/api/ai/look-recipes', LookRecipes.publicList);
-router.post('/api/ai/look-recipes/:slug/kit', userauth, LookRecipes.addKit);
-router.get('/api/ai/shades', StorefrontShades.list);
+router.get('/api/v1/ai/config', publicConfig);
+router.get('/api/ai/look-recipes', requireEnabled('look'), LookRecipes.publicList);
+router.post('/api/ai/look-recipes/:slug/kit', userauth, requireEnabled('look'), LookRecipes.addKit);
+router.get('/api/ai/shades', requireEnabled('look'), StorefrontShades.list);
 router.get('/api/ai/analyses', userauth, aiAnalysisController.list);
 router.delete('/api/ai/analyses', userauth, aiAnalysisController.removeAll);
 router.post('/api/ai/analyses/:id/feedback', userauth, aiAnalysisController.submitFeedback);
@@ -294,6 +306,8 @@ router.post("/product-offer", Userroute.getProductOffer);
 router.get('/products', Userroute.prodcutcategory);
 
 
+router.get("/api/auth/google", AuthController.googleChallenge);
+router.post("/api/auth/google", AuthController.googleLogin);
 router.post("/login", AuthController.login);
 router.post("/register", AuthController.register);
 router.post("/verifyOTP", AuthController.verifyOTP);
@@ -310,8 +324,9 @@ function requireAnalysisConsent(req, res, next) {
   return next();
 }
 
-router.post("/skinAnalyze", optionalAuth, aiMediaUpload, requireAnalysisConsent, AiController.SkinAnalyze);
-router.post("/makeupBaseAnalyze", optionalAuth, aiMediaUpload, requireAnalysisConsent, AiController.MakeupAnalyze);
+router.post("/skinAnalyze", requireEnabled("skin"), optionalAuth, skinMediaUpload, requireAnalysisConsent, AiController.SkinAnalyze);
+router.post("/skinAnalyze/follow-up", requireEnabled("skin"), optionalAuth, AiController.finishSkinFollowUp);
+router.post("/makeupBaseAnalyze", requireEnabled("look"), optionalAuth, aiMediaUpload, requireAnalysisConsent, AiController.MakeupAnalyze);
 router.post("/Wishlist", userauth, Userroute.Wishlist);
 router.post("/cart", userauth, Userroute.cart);
 

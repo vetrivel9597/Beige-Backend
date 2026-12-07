@@ -11,6 +11,9 @@ const OtpSchema = new mongoose.Schema({
     otp: {
         type: String,
     },
+    type: { type: String, enum: ["register", "login"] },
+    attempts: { type: Number, default: 0 },
+    authVersion: { type: Number, default: 0 },
     createdAt: {
         type: Date,
         default: Date.now

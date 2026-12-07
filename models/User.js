@@ -35,6 +35,7 @@ const UserSchema = new mongoose.Schema({
         unique: true,
         sparse: true,
     },
+    googleId: { type: String, select: false, unique: true, sparse: true },
     password: {
         type: String,
         required: true,
@@ -69,8 +70,9 @@ const UserSchema = new mongoose.Schema({
     },
     blockedAt: { type: Date, default: null },
     blockedBy: { type: mongoose.Schema.Types.ObjectId, ref: "Admin", default: null },
-    passwordResetTokenHash: { type: String, default: "" },
-    passwordResetExpires: { type: Date, default: null },
+    authVersion: { type: Number, default: 0 },
+    passwordResetTokenHash: { type: String, select: false, index: { sparse: true } },
+    passwordResetExpires: { type: Date, select: false },
 });
 
 module.exports = mongoose.model("User", UserSchema);

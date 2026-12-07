@@ -3,6 +3,18 @@ const ProductModel = require("../../models/Product");
 const ProductVariant = require("../../models/ProductVariant");
 const ProductAiTagsModel = require("../../models/ProductAiTags");
 
+const { getSkinTypes } = require("../../services/aiSkinTypes");
+const { getActiveConcerns } = require("../../services/aiConcerns");
+
+exports.getTagOptions = async (req, res, next) => {
+  try {
+    const [{ skinTypes }, concerns] = await Promise.all([getSkinTypes(), getActiveConcerns()]);
+    res.set("Cache-Control", "no-store");
+    const option = ({ key, name }) => ({ key, name });
+    return res.json({ status: true, skinTypes: skinTypes.filter(({ active }) => active).map(option), concerns: concerns.map(option) });
+  } catch (error) { return next(error); }
+};
+
 const isValidObjectId = (id) => mongoose.Types.ObjectId.isValid(id);
 
 const normalizeString = (value) =>

@@ -1,7 +1,8 @@
+const { loadCatalogVariants, resolveCartVariant } = require("../services/catalogVariants");
 const Usercart = require("../models/usercart"); // adjust paths
 const Offer = require("../models/Offer");
 
-const productPrice = (product) => Number(product.sellingPrice || product.discount_price || product.final_price || product.price || 0);
+const productPrice = (product, variant) => Number(variant?.price ?? (product.sellingPrice || product.discount_price || product.final_price || product.price || 0));
 const money = (amount) => Math.round((amount + Number.EPSILON) * 100) / 100;
 
 const getLiveOffers = () => {
@@ -15,8 +16,8 @@ const getLiveOffers = () => {
 };
 
 // Pricing for one cart line. One offer wins (biggest discount; on a tie a product offer beats a category offer).
-const priceLine = (product, qty, offers) => {
-  const price = productPrice(product);
+const priceLine = (product, qty, offers, variant) => {
+  const price = productPrice(product, variant);
   const pid = String(product._id);
   const cid = String(product.categoryId || "");
 
@@ -60,6 +61,10 @@ const priceLine = (product, qty, offers) => {
     offer: "yes",
     offerId: best.offer._id,
     offerName: best.offer.name,
+    offerDescription: best.offer.description,
+    offerType: best.offer.offerType,
+    maxDiscount: best.offer.maxDiscount,
+    offerValidFrom: best.offer.validFrom,
     offerTarget: best.offer.target,
     discountType: best.offer.discountType,
     offerValue: best.offer.value,
@@ -80,19 +85,22 @@ const priceCart = async (userid) => {
   const cart = await Usercart.findOne({ userid }).populate("product.productid");
   if (!cart) return null;
 
-  const offers = await getLiveOffers();
   const cartObj = cart.toObject();
+  const [offers, variants] = await Promise.all([
+    getLiveOffers(), loadCatalogVariants(cartObj.product.map(({ productid }) => productid).filter(Boolean)),
+  ]);
   let originalSubtotal = 0, offerDiscount = 0, payableSubtotal = 0;
 
   cartObj.product = cartObj.product.map((item) => {
     const p = item.productid;
     if (!p || !p._id) return item;
     const qty = Math.max(1, Number(item.quantity) || 1);
-    const pricing = priceLine(p, qty, offers);
+    const variant = resolveCartVariant(p, variants.get(String(p._id)), item.variantId);
+    const pricing = priceLine(p, qty, offers, variant);
     originalSubtotal += pricing.originalTotal;
     offerDiscount += pricing.totalDiscount;
     payableSubtotal += pricing.lineTotal;
-    return { ...item, pricing };
+    return { ...item, variant, pricing, available: p.productStatus === 1 && Boolean(variant && qty <= variant.stock) };
   });
 
   return {
