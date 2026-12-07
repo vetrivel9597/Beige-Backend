@@ -6,9 +6,12 @@ const Order = require("../../models/Orders");
 const PaymentDetail = require("../../models/payment-details");
 
 const fs = require("fs");
+const crypto = require("crypto");
 const path = require("path");
 const PDFDocument = require("pdfkit");
 const DOC_DIR = path.join(__dirname, "../../public/invoices");
+const PACKABLE = ["CONFIRMED", "PROCESSING"];
+const SHIPPABLE = ["CONFIRMED", "PROCESSING", "PACKED"];
 
 const COMPANY = {
   name: process.env.COMPANY_NAME || "NEWME",
@@ -130,6 +133,7 @@ const updateOrderStatus = async ({
   status,
   comment,
   extraUpdates = {},
+  allowedFrom,
 }) => {
   try {
     if (!isValidId(id)) {
@@ -152,6 +156,11 @@ const updateOrderStatus = async ({
 
     if (order.stockStatus === "REVIEW") {
       return sendError(res, 409, "Resolve the stock review before processing this order.");
+    }
+
+    // Statuses only move forward: a shipped order cannot go back to confirmed or packed.
+    if (allowedFrom && !allowedFrom.includes(order.orderStatus)) {
+      return sendError(res, 400, `A ${String(order.orderStatus).toLowerCase().replaceAll("_", " ")} order cannot be marked ${status.toLowerCase()}.`);
     }
 
     order.orderStatus = status;
@@ -817,6 +826,7 @@ exports.confirmOrder = async (req, res) => {
     res,
     id: req.params.id,
     status: "CONFIRMED",
+    allowedFrom: ["PENDING"],
     comment: req.body?.comment || "Order confirmed by admin",
   });
 };
@@ -828,6 +838,7 @@ exports.packOrder = async (req, res) => {
     res,
     id: req.params.id,
     status: "PACKED",
+    allowedFrom: PACKABLE,
     comment: req.body?.comment || "Order packed by admin",
   });
 };
@@ -860,7 +871,8 @@ exports.createShipment = async (req, res) => {
       return sendError(res, 404, "Order not found");
     }
 
-    if (["CANCELLED", "DELIVERED"].includes(order.orderStatus)) {
+    // An existing shipment may still be corrected while the order is in transit.
+    if (![...SHIPPABLE, "SHIPPED", "OUT_FOR_DELIVERY"].includes(order.orderStatus) && order.orderStatus !== "PENDING") {
       return sendError(
         res,
         400,
@@ -894,18 +906,22 @@ exports.createShipment = async (req, res) => {
     order.trackingUrl = trackingUrl || "";
     order.shippedAt = shippedAt;
 
-    order.orderStatus = "SHIPPED";
-    order.productStatus = "SHIPPED";
-    order.deliveryStatus = "SHIPPED";
+    const firstShipment = SHIPPABLE.includes(order.orderStatus);
+    if (firstShipment) {
+      order.orderStatus = "SHIPPED";
+      order.productStatus = "SHIPPED";
+      order.deliveryStatus = "SHIPPED";
+    }
 
     order.statusHistory.push({
-      status: "SHIPPED",
-      comment: `Shipment created through ${courierName}`,
+      status: order.orderStatus,
+      comment: firstShipment ? `Shipment created through ${courierName}` : `Shipment details updated (${courierName})`,
       changedBy: getAdminId(req),
       changedAt: shippedAt,
     });
 
     await order.save();
+    if (firstShipment) notifyOrder("SHIPPED", order).catch(() => {});
 
     const updatedOrder = await getOrderById(order._id);
 
@@ -964,6 +980,7 @@ exports.deliverOrder = async (req, res) => {
     });
 
     await order.save();
+    notifyOrder("DELIVERED", order).catch(() => {});
 
     const updatedOrder = await getOrderById(order._id);
 
@@ -1215,34 +1232,8 @@ exports.getOrderInvoice = async (req, res) => {
 };
 
 
-exports.getPackingSlip = async (req, res) => {
-  try {
-    if (!isValidId(req.params.id)) {
-      return sendError(res, 400, "Invalid order ID");
-    }
-
-    const order = await Order.findById(req.params.id);
-
-    if (!order) {
-      return sendError(res, 404, "Order not found");
-    }
-
-    fs.mkdirSync(DOC_DIR, { recursive: true });
-
-    const slipNo = `PS-${order.orderId || order._id}`;
-    const fileName = `${slipNo}.pdf`;
-    const filePath = path.join(DOC_DIR, fileName);
-    const url = `${getBaseUrl(req)}/invoices/${fileName}`;
-
-    if (fs.existsSync(filePath)) {
-      return res.status(200).json({
-        status: true,
-        message: "Packing slip fetched successfully",
-        data: { url },
-      });
-    }
-
-    await writePdf(filePath, (doc) => {
+// One packing slip page; used for a single order and for bulk printing.
+const drawPackingSlip = (doc, order) => {
       doc.font("Helvetica-Bold").fontSize(18).text("PACKING SLIP", {
         align: "center",
       });
@@ -1284,7 +1275,137 @@ exports.getPackingSlip = async (req, res) => {
       doc.moveDown(2);
       doc.font("Helvetica").fontSize(9).text("Packed by: ____________________");
       doc.text("Checked by: ___________________");
+    };
+
+// ---------- Bulk actions (Admin spec 3.2: bulk mark packed, shipments, labels) ----------
+const MAX_BULK = 100;
+const bulkIds = (req, res) => {
+  const ids = req.body?.ids;
+  if (!Array.isArray(ids) || !ids.length || ids.length > MAX_BULK || !ids.every(isValidId)) {
+    sendError(res, 400, `Select between 1 and ${MAX_BULK} orders.`);
+    return null;
+  }
+  return [...new Set(ids.map(String))];
+};
+
+exports.bulkPack = async (req, res) => {
+  try {
+    const ids = bulkIds(req, res);
+    if (!ids) return;
+    const now = new Date();
+    const results = [];
+    for (const id of ids) {
+      const order = await Order.findOneAndUpdate(
+        { _id: id, orderStatus: { $in: PACKABLE }, stockStatus: { $ne: "REVIEW" } },
+        { $set: { orderStatus: "PACKED", productStatus: "PACKED", deliveryStatus: "PACKED" },
+          $push: { statusHistory: { status: "PACKED", comment: "Packed (bulk)", changedBy: getAdminId(req), changedAt: now } } },
+        { new: true, projection: { orderId: 1 } });
+      results.push(order ? { id, orderId: order.orderId, ok: true }
+        : { id, ok: false, message: "Only confirmed or processing orders without a stock review can be packed." });
+    }
+    const packed = results.filter(({ ok }) => ok).length;
+    return res.json({ status: true, message: `${packed} of ${ids.length} orders marked packed.`, data: { results } });
+  } catch (error) {
+    console.error("Bulk pack error:", error);
+    return sendError(res, 500, "Failed to pack orders");
+  }
+};
+
+exports.bulkShip = async (req, res) => {
+  try {
+    const rows = req.body?.shipments;
+    if (!Array.isArray(rows) || !rows.length || rows.length > MAX_BULK) return sendError(res, 400, `Send between 1 and ${MAX_BULK} shipments.`);
+    const now = new Date();
+    const results = [];
+    for (const row of rows) {
+      const id = String(row?.id || "");
+      const courierName = String(row?.courierName || "").trim().slice(0, 80);
+      const trackingNumber = String(row?.trackingNumber || "").trim().slice(0, 80);
+      const trackingUrl = String(row?.trackingUrl || "").trim().slice(0, 500);
+      if (!isValidId(id) || !courierName || !trackingNumber) {
+        results.push({ id, ok: false, message: "Order, courier and tracking number are required." });
+        continue;
+      }
+      if (trackingUrl && !/^https:\/\//i.test(trackingUrl)) {
+        results.push({ id, ok: false, message: "Tracking URL must start with https://" });
+        continue;
+      }
+      const order = await Order.findOneAndUpdate(
+        { _id: id, orderStatus: { $in: SHIPPABLE }, stockStatus: { $ne: "REVIEW" } },
+        { $set: {
+          orderStatus: "SHIPPED", productStatus: "SHIPPED", deliveryStatus: "SHIPPED",
+          shipment: { courierName, trackingNumber, trackingUrl, shipmentId: "", shippedAt: now },
+          courierName, trackingNumber, trackingUrl, shippedAt: now,
+        }, $push: { statusHistory: { status: "SHIPPED", comment: `Shipment created through ${courierName} (bulk)`, changedBy: getAdminId(req), changedAt: now } } },
+        { new: true });
+      if (!order) {
+        results.push({ id, ok: false, message: "Only confirmed, processing or packed orders can be shipped." });
+        continue;
+      }
+      notifyOrder("SHIPPED", order).catch(() => {});
+      results.push({ id, orderId: order.orderId, ok: true });
+    }
+    const shipped = results.filter(({ ok }) => ok).length;
+    return res.json({ status: true, message: `${shipped} of ${rows.length} orders shipped.`, data: { results } });
+  } catch (error) {
+    console.error("Bulk ship error:", error);
+    return sendError(res, 500, "Failed to create shipments");
+  }
+};
+
+// One PDF with a packing slip page per order, in the order selected.
+exports.bulkPackingSlips = async (req, res) => {
+  try {
+    const ids = bulkIds(req, res);
+    if (!ids) return;
+    const found = await Order.find({ _id: { $in: ids } }).lean();
+    const byId = new Map(found.map((order) => [String(order._id), order]));
+    const orders = ids.map((id) => byId.get(id)).filter(Boolean);
+    if (!orders.length) return sendError(res, 404, "No orders found");
+    fs.mkdirSync(DOC_DIR, { recursive: true });
+    const fileName = `PS-BULK-${Date.now()}-${crypto.randomBytes(8).toString("hex")}.pdf`;
+    await writePdf(path.join(DOC_DIR, fileName), (doc) => {
+      orders.forEach((order, index) => {
+        if (index) doc.addPage();
+        drawPackingSlip(doc, order);
+      });
     });
+    return res.json({ status: true, message: `Packing slips for ${orders.length} orders.`,
+      data: { url: `${getBaseUrl(req)}/invoices/${fileName}`, count: orders.length } });
+  } catch (error) {
+    console.error("Bulk packing slip error:", error);
+    return sendError(res, 500, "Failed to create packing slips");
+  }
+};
+
+exports.getPackingSlip = async (req, res) => {
+  try {
+    if (!isValidId(req.params.id)) {
+      return sendError(res, 400, "Invalid order ID");
+    }
+
+    const order = await Order.findById(req.params.id);
+
+    if (!order) {
+      return sendError(res, 404, "Order not found");
+    }
+
+    fs.mkdirSync(DOC_DIR, { recursive: true });
+
+    const slipNo = `PS-${order.orderId || order._id}`;
+    const fileName = `${slipNo}.pdf`;
+    const filePath = path.join(DOC_DIR, fileName);
+    const url = `${getBaseUrl(req)}/invoices/${fileName}`;
+
+    if (fs.existsSync(filePath)) {
+      return res.status(200).json({
+        status: true,
+        message: "Packing slip fetched successfully",
+        data: { url },
+      });
+    }
+
+    await writePdf(filePath, (doc) => drawPackingSlip(doc, order));
 
     order.packingSlip = url;
     await order.save();

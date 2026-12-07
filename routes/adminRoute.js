@@ -708,6 +708,13 @@ router.get("/view-admin", AuthAdmin, requireAdminRole(), SubAdminController.view
 router.get("/get-admin/:id", AuthAdmin, requireAdminRole(), SubAdminController.getAdminById);
 router.put("/update-admin/:id", AuthAdmin, requireAdminRole(), SubAdminController.updateAdmin);
 router.delete("/delete-admin/:id", AuthAdmin, requireAdminRole(), SubAdminController.deleteAdmin);
+const StaffSecurity = require("../Controllers/AdminController/StaffSecurityController");
+router.get("/sessions/me", AuthAdmin, StaffSecurity.mySessions);
+router.delete("/sessions/me/:sid", AuthAdmin, StaffSecurity.endMySession);
+router.get("/staff/:id/sessions", AuthAdmin, requireAdminRole(), StaffSecurity.staffSessions);
+router.delete("/staff/:id/sessions", AuthAdmin, requireAdminRole(), StaffSecurity.endAllStaffSessions);
+router.delete("/staff/:id/sessions/:sid", AuthAdmin, requireAdminRole(), StaffSecurity.endStaffSession);
+router.post("/staff/:id/force-password-reset", AuthAdmin, requireAdminRole(), StaffSecurity.forcePasswordReset);
 
 router.get("/get-stock-movements", AuthAdmin, CheckAdminPermission("INVENTORY", "view"), stockAdjustmentController.getStockMovements);
 
@@ -719,6 +726,9 @@ router.get("/orders/get-orders", AuthAdmin, CheckAdminPermission("ORDERS", "view
 router.get("/orders/get-order/:id", AuthAdmin, CheckAdminPermission("ORDERS", "view"), OrderController.getOrder);
 router.post("/orders/confirm/:id", AuthAdmin, CheckAdminPermission("ORDERS", "edit"), OrderController.confirmOrder);
 router.post("/orders/pack/:id", AuthAdmin, CheckAdminPermission("ORDERS", "edit"), OrderController.packOrder);
+router.post("/orders/bulk/pack", AuthAdmin, CheckAdminPermission("ORDERS", "edit"), OrderController.bulkPack);
+router.post("/orders/bulk/ship", AuthAdmin, CheckAdminPermission("ORDERS", "edit"), OrderController.bulkShip);
+router.post("/orders/bulk/packing-slips", AuthAdmin, CheckAdminPermission("ORDERS", "view"), OrderController.bulkPackingSlips);
 router.post(
   "/orders/create-shipment/:id",
   AuthAdmin, CheckAdminPermission("ORDERS", "edit"),

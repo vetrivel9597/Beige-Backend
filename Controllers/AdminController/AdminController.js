@@ -2,6 +2,8 @@
 const adminMfa = require("../../services/adminMfa");
 const AdminModel = require("../../models/adminModule");
 const bcrypt = require("bcryptjs");
+const AdminSession = require("../../models/AdminSession");
+const { startSession } = require("./StaffSecurityController");
 const CryptoJS = require("crypto-js");
 const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
@@ -37,10 +39,11 @@ const verifyPassword = async (password, stored) => {
   return Boolean(legacy) && legacy === password;
 };
 
-const generateToken = (admin) => {
+const generateToken = (admin, sid) => {
   return jwt.sign(
     {
       adminId: admin._id,
+      sid,
       purpose: "admin-session",
       mfa: true,
       email: admin.email,
@@ -244,7 +247,8 @@ exports.verifyAdminLogin = async (req, res, next) => {
     if (!result.admin) return res.json({ status: true, verification: { token, ...result } });
 
     const { admin, recoveryCodes } = result;
-    res.cookie("admin_auth_token", generateToken(admin), cookieOptions);
+    const sid = await startSession(admin, req);
+    res.cookie("admin_auth_token", generateToken(admin, sid), cookieOptions);
     return res.json({
       status: true,
       data: { id: admin.id, name: admin.name, email: admin.email, role: admin.role },
@@ -261,6 +265,7 @@ exports.adminLogout = async (req, res) => {
       await AdminModel.findByIdAndUpdate(req.admin._id, {
         $inc: { sessionVersion: 1 },
       });
+      await AdminSession.updateMany({ adminId: req.admin._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
     }
 
     res.clearCookie("admin_auth_token", clearCookieOptions);

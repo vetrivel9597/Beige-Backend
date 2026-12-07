@@ -139,6 +139,7 @@ app.use(session({
 
 app.get('/api/v1/ai/config', require('./services/aiAvailability').publicConfig);
 app.post('/api/v1/ai/events', express.json({ limit: '1kb' }), require('./services/aiFunnel').recordEvent);
+app.post('/api/v1/webhooks/courier', require('./services/courierWebhook').handleCourierWebhook);
 app.use('/api/admin/v1/ai', require('./routes/aiAdminRoute'));
 app.use('/user', userRouter);
 app.use('/admin', adminRouter);

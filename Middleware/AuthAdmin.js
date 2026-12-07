@@ -1,6 +1,7 @@
 
 const jwt = require("jsonwebtoken");
 const AdminModel = require("../models/adminModule");
+const { checkSession } = require("../Controllers/AdminController/StaffSecurityController");
 
 const adminAuth = async (req, res, next) => {
   try {
@@ -37,7 +38,13 @@ const adminAuth = async (req, res, next) => {
       });
     }
 
+    // Tokens issued since session tracking carry a session id that can be signed out on its own.
+    if (decoded.sid && !(await checkSession(decoded.sid, admin._id))) {
+      return res.status(401).json({ status: false, message: "Session expired. Please login again." });
+    }
+
     req.admin = admin;
+    req.adminSessionId = decoded.sid;
     res.locals.admin = admin;
     res.locals.admin_id = admin._id;
     next();
