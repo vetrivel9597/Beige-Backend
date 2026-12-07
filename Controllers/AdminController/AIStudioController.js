@@ -3,6 +3,7 @@ const AIStudioSettings = require("../../models/AIStudioSettings");
 const AIAnalysis = require("../../models/AIAnalysis");
 const Orders = require("../../models/Orders");
 const Admin = require("../../models/adminModule");
+const Returns = require("../../models/ReturnModel");
 const { getSettings, defaultSkinTexts } = require("../../services/aiAvailability");
 const { createAuditLog } = require("../../services/auditLogService");
 
@@ -130,6 +131,15 @@ function scanFilters(query) {
     match.captureQuality = { ...match.captureQuality, [operator]: value };
   }
   if (match.captureQuality?.$gte > match.captureQuality?.$lte) return null;
+  // LOG-02: confidence range filter on the scan summary.
+  for (const [key, operator] of [["confidenceMin", "$gte"], ["confidenceMax", "$lte"]]) {
+    if (query[key] === undefined) continue;
+    const raw = query[key];
+    const value = typeof raw === "string" && raw.trim() ? Number(raw) : NaN;
+    if (!Number.isFinite(value) || value < 0 || value > 1) return null;
+    match["summary.averageConfidence"] = { ...match["summary.averageConfidence"], [operator]: value };
+  }
+  if (match["summary.averageConfidence"]?.$gte > match["summary.averageConfidence"]?.$lte) return null;
   return match;
 }
 
@@ -182,7 +192,8 @@ exports.exportScans = async (req, res, next) => {
       { $match: match }, ...queueAndFlagFilters(queue, flagged),
       { $sort: { createdAt: -1, _id: -1 } },
       { $project: {
-        mode: 1, createdAt: 1, firstCartAt: 1, captureQuality: 1, "feedback.assessment": 1,
+        mode: 1, createdAt: 1, firstCartAt: 1, captureQuality: 1, "feedback.assessment": 1, recipeSlug: 1,
+        "summary.topConcerns": 1, "summary.averageConfidence": 1,
         recommendedCount: { $size: { $ifNull: ["$recommendedProducts", []] } },
       } },
       ...(converted === undefined ? [] : [outcomeLookup(), conversionFilter(converted)]),
@@ -197,12 +208,14 @@ exports.exportScans = async (req, res, next) => {
     if (!audit.status) return res.status(503).json({ status: false, message: "Unable to record this export in the audit log." });
     const rows = scans.map((scan) => [
       String(scan._id), scan.mode === "skin" ? "SkinAI" : "LookAI", scan.createdAt.toISOString(),
-      scan.captureQuality?.toFixed(2) || "", scan.recommendedCount, scan.firstCartAt || scan.paidOrders.length ? "Yes" : "No",
+      scan.captureQuality?.toFixed(2) || "",
+      (scan.mode === "skin" ? (scan.summary?.topConcerns || []).join(" ") : scan.recipeSlug || "").replace(/[^\w -]/g, ""),
+      scan.summary?.averageConfidence?.toFixed(2) || "", scan.recommendedCount, scan.firstCartAt || scan.paidOrders.length ? "Yes" : "No",
       scan.paidOrders.length ? "Yes" : "No", assessmentLabels[scan.feedback?.assessment] || "",
     ].join(","));
     res.set("Cache-Control", "no-store");
     return res.attachment("ai-scans.csv").type("text/csv").send([
-      "Scan ID,Module,Date (UTC),Capture quality,Products,Added to cart,Purchased,Feedback", ...rows,
+      "Scan ID,Module,Date (UTC),Capture quality,Top concerns or look,Average confidence,Products,Added to cart,Purchased,Feedback", ...rows,
     ].join("\r\n") + "\r\n");
   } catch (error) { return next(error); }
 };
@@ -218,6 +231,7 @@ async function listScans(req, res, next, queue = false) {
     }
     const fields = {
       mode: 1, userId: 1, createdAt: 1, recipeSlug: 1, model: 1, firstCartAt: 1, flaggedAt: 1, captureQuality: 1,
+      "summary.topConcerns": 1, "summary.averageConfidence": 1,
       "feedback.assessment": 1, "feedback.reviewStatus": 1, "feedback.assignee": 1, "feedback.part": 1,
       recommendedCount: { $size: { $ifNull: ["$recommendedProducts", []] } },
     };
@@ -249,13 +263,16 @@ exports.getScan = async (req, res, next) => {
   try {
     if (!isObjectIdOrHexString(req.params.id)) return res.sendStatus(404);
     const scan = await AIAnalysis.findById(req.params.id)
-      .select("mode userId analysis makeup recommendedProducts createdAt consentedAt recipeSlug firstCartAt flaggedAt feedback model processingMs captureQuality capturedAngles answers excluded")
+      .select("mode userId analysis makeup recommendedProducts createdAt consentedAt recipeSlug firstCartAt flaggedAt feedback model processingMs captureQuality capturedAngles answers excluded summary client")
       .lean();
     if (!scan) return res.sendStatus(404);
     const paidOrders = await Orders.find({ "product.aiAttributions.scanId": scan._id, paymentStatus: "PAID" })
       .select("orderId").limit(25).lean();
+    // LOG-08: returns raised against orders that came from this scan.
+    const returns = paidOrders.length ? await Returns.find({ orderId: { $in: paidOrders.map(({ _id }) => _id) } })
+      .select("returnId status").limit(25).lean() : [];
     res.set("Cache-Control", "no-store");
-    return res.json({ status: true, scan: { ...scan, paidOrders } });
+    return res.json({ status: true, scan: { ...scan, paidOrders, returns } });
   } catch (error) { return next(error); }
 };
 

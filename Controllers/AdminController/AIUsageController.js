@@ -5,6 +5,27 @@ const { getSettings } = require("../../services/aiAvailability");
 const { currentMonth, validateUsageSettings } = require("../../services/aiUsageSettings");
 const { getAssessmentConversions } = require("../../services/aiAttribution");
 const { createAuditLog } = require("../../services/auditLogService");
+const Orders = require("../../models/Orders");
+const { funnelTotals } = require("../../services/aiFunnel");
+
+// LOG-21: revenue from paid orders, counting only the share of each line attributed to an AI scan.
+async function aiRevenue(range) {
+  const orders = await Orders.find({ paymentStatus: "PAID", orderdate: range.createdAt, purchaseSource: { $ne: "DIRECT" } })
+    .select("product.aiAttributions product.productdetails").limit(20000).lean();
+  const revenue = { skin: 0, makeup: 0, orders: orders.length };
+  for (const order of orders) {
+    for (const line of order.product || []) {
+      const details = line.productdetails || [];
+      const total = details.reduce((sum, item) => sum + (Number(item.total) || 0), 0);
+      const quantity = details.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
+      if (!total || !quantity) continue;
+      for (const { mode, quantity: attributed } of line.aiAttributions || []) {
+        if (revenue[mode] !== undefined) revenue[mode] += total * Math.min(attributed, quantity) / quantity;
+      }
+    }
+  }
+  return { skin: Math.round(revenue.skin), makeup: Math.round(revenue.makeup), total: Math.round(revenue.skin + revenue.makeup), orders: revenue.orders };
+}
 
 exports.getSettings = async (req, res, next) => {
   try {
@@ -85,14 +106,51 @@ exports.metrics = async (req, res, next) => {
             { $match: { "feedback.assessment": { $exists: true } } },
             { $group: { _id: { mode: "$mode", assessment: "$feedback.assessment" }, count: { $sum: 1 } } },
           ],
+          // LOG-22: accuracy by skin-tone group (Monk scale, known for LookAI scans).
+          feedbackByTone: [
+            { $match: { "feedback.assessment": { $exists: true } } },
+            { $set: { toneGroup: { $switch: { branches: [
+              { case: { $lte: ["$summary.monk", 0] }, then: "Unknown" },
+              { case: { $lte: ["$summary.monk", 3] }, then: "Monk 1–3" },
+              { case: { $lte: ["$summary.monk", 6] }, then: "Monk 4–6" },
+              { case: { $lte: ["$summary.monk", 10] }, then: "Monk 7–10" },
+            ], default: "Unknown" } } } },
+            { $group: { _id: { tone: "$toneGroup", assessment: "$feedback.assessment" }, count: { $sum: 1 } } },
+          ],
+          // LOG-23: top detected concerns, most-chosen looks, most-recommended products.
+          topConcerns: [
+            { $unwind: "$summary.topConcerns" }, { $group: { _id: "$summary.topConcerns", count: { $sum: 1 } } },
+            { $sort: { count: -1 } }, { $limit: 10 },
+          ],
+          topLooks: [
+            { $match: { recipeSlug: { $type: "string" } } }, { $group: { _id: "$recipeSlug", count: { $sum: 1 } } },
+            { $sort: { count: -1 } }, { $limit: 10 },
+          ],
+          topProducts: [
+            { $unwind: "$recommendedProducts" },
+            { $group: { _id: "$recommendedProducts._id", name: { $max: "$recommendedProducts.productname" }, count: { $sum: 1 } } },
+            { $sort: { count: -1 } }, { $limit: 10 },
+          ],
+          topRemoved: [
+            { $unwind: "$excluded" },
+            { $group: { _id: "$excluded.productId", name: { $max: "$excluded.name" }, count: { $sum: 1 } } },
+            { $sort: { count: -1 } }, { $limit: 10 },
+          ],
         } },
       ]),
       getAssessmentConversions(range),
       AIUsageMonth.findById(currentMonth()).lean(),
     ]);
+    const day = (date) => date.toISOString().slice(0, 10);
+    const [funnel, revenue] = await Promise.all([funnelTotals(day(start), day(end)), aiRevenue(range)]);
+    const usage = month || {};
     res.set("Cache-Control", "no-store");
-    return res.json({ status: true, daily: analytics[0].daily, feedback: analytics[0].feedback, conversion,
-      month: currentMonth(), usage: month || {} });
+    const facets = analytics[0];
+    return res.json({ status: true, daily: facets.daily, feedback: facets.feedback, feedbackByTone: facets.feedbackByTone,
+      topConcerns: facets.topConcerns, topLooks: facets.topLooks, topProducts: facets.topProducts, topRemoved: facets.topRemoved,
+      conversion, funnel, revenue, month: currentMonth(), usage,
+      // LOG-24: estimated cost per completed model request this month.
+      costPerScanPaise: usage.succeeded ? Math.round((usage.estimatedPaise || 0) / usage.succeeded) : null });
   } catch (error) { return next(error); }
 };
 

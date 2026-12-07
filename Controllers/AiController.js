@@ -10,6 +10,7 @@ const { getRoutineTemplates, buildMatchingRoutines } = require("../services/aiRo
 const { getQuestionBank, publicQuestionBank, validateSubmission, getApplicableQuestions, isScoreQuestion } = require("../services/aiQuestions");
 const { values: referenceValues, extractReferenceStyle } = require("../services/lookReferenceSettings");
 const { getSettings } = require("../services/aiAvailability");
+const { summarizeResult, describeClient } = require("../services/aiScanSummary");
 const { evaluateSkincareProducts, applyListRules, normalizeSafetyTerm, safetyQuestions } = require("../services/aiSafety");
 const { reserveScan, finishScan } = require("../services/aiUsage");
 const { matchLookKit } = require("../services/lookMatchedKits");
@@ -75,7 +76,7 @@ const callOllama = async ({ system, prompt, images, temperature, maxTokens }) =>
   return { content: data.message?.content, inputTokens: data.prompt_eval_count, outputTokens: data.eval_count };
 };
 
-async function recordAnalysis(req, { mode, result, recipeSlug, answers, preferences, excluded, startedAt, completionId, waitingMs = 0, captureEvidence }) {
+async function recordAnalysis(req, { mode, result, recipeSlug, answers, preferences, excluded, startedAt, completionId, waitingMs = 0, captureEvidence, tone }) {
   const saveResult = req.body.saveResult === "true" && Boolean(req.authUserId);
   try {
     // LOG-27: every scan expires after the configured retention; unsaved scans after at most 90 days.
@@ -91,6 +92,8 @@ async function recordAnalysis(req, { mode, result, recipeSlug, answers, preferen
       processingMs: Math.max(0, Date.now() - startedAt - waitingMs),
       consentedAt: new Date(startedAt),
       ...captureEvidence,
+      summary: summarizeResult(mode, { ...result, ...tone }),
+      client: describeClient(req.headers["user-agent"]),
       customerOptedIn: saveResult,
       recommendedProducts: saveResult ? recommendations : recommendations.map(({ _id }) => ({ _id })),
       ...(saveResult ? {
@@ -1103,7 +1106,8 @@ Limit "completeRoutine" to a maximum of 5 steps.
     analysis.recommendedProducts = [...new Map(picks).values()];
     if (kit) analysis.matchedKit = kit.result;
     const savedAnalysisId = await recordAnalysis(req, { mode: "makeup", result: analysis, recipeSlug: recipe?.slug,
-      answers, preferences, excluded: kit?.excluded.slice(0, 100), startedAt, captureEvidence: { captureQuality, capturedAngles: ["front"] } });
+      answers, preferences, excluded: kit?.excluded.slice(0, 100), startedAt, captureEvidence: { captureQuality, capturedAngles: ["front"] },
+      tone: { monk, undertone } });
 
     return res.status(200).json({
       success: true,

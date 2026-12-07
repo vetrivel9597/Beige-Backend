@@ -20,6 +20,15 @@ const AIAnalysisSchema = new mongoose.Schema({
     exclusions: { type: [String], default: undefined },
   },
   excluded: { type: [mongoose.Schema.Types.Mixed], default: undefined },
+  // Image-free summary kept for every scan, for scan logs and metrics.
+  summary: {
+    topConcerns: { type: [String], default: undefined },
+    averageConfidence: Number,
+    skinType: String,
+    monk: Number,
+    undertone: String,
+  },
+  client: { browser: String, os: String, device: String },
   expiresAt: Date,
   firstCartAt: Date,
   flaggedAt: Date,

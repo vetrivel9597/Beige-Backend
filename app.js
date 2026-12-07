@@ -138,6 +138,7 @@ app.use(session({
 // ================= ROUTES =================
 
 app.get('/api/v1/ai/config', require('./services/aiAvailability').publicConfig);
+app.post('/api/v1/ai/events', express.json({ limit: '1kb' }), require('./services/aiFunnel').recordEvent);
 app.use('/api/admin/v1/ai', require('./routes/aiAdminRoute'));
 app.use('/user', userRouter);
 app.use('/admin', adminRouter);

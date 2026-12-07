@@ -205,6 +205,7 @@ router.post('/api/account/deletion-request', userauth, async (req, res, next) =>
   } catch (error) { return next(error); }
 });
 router.get('/api/v1/ai/config', publicConfig);
+router.post('/api/v1/ai/events', require('../services/aiFunnel').recordEvent);
 router.get('/api/ai/look-recipes', requireEnabled('look'), LookRecipes.publicList);
 router.post('/api/ai/look-recipes/:slug/kit', userauth, requireEnabled('look'), LookRecipes.addKit);
 router.get('/api/ai/shades', requireEnabled('look'), StorefrontShades.list);
