@@ -9,7 +9,7 @@ const Ingredients = require("../models/ProductIngredients");
 const Safety = require("../models/AISafetyRules");
 const { defaultRules } = require("../services/aiSafety");
 const { matchLookKit, getMatchedSelections } = require("../services/lookMatchedKits");
-const { monkSwatches } = require("../services/lookShadeMatching");
+const { monkSwatches, previewLookShades } = require("../services/lookShadeMatching");
 const { hexToLab } = require("../utils/shadeColor");
 
 const uri = process.env.BEIGE_TEST_MONGO_URI;
@@ -80,4 +80,18 @@ test("LookAI filters unsafe and unavailable picks and rechecks list rules at add
   await assert.rejects(getMatchedSelections(recipe, incomplete.token, new mongoose.Types.ObjectId()), { status: 409 });
   assert.equal((await getMatchedSelections(recipe, incomplete.token, new mongoose.Types.ObjectId(), first.id)).size, 1);
   await assert.rejects(getMatchedSelections(recipe, incomplete.token, new mongoose.Types.ObjectId(), unsafe.id), { status: 400 });
+
+  const [available, unavailable] = await Promise.all([
+    addProduct("preview-lip", "lipstick", { shade: "#94334B" }),
+    addProduct("preview-sold-out", "lipstick", { shade: "#75302A", stock: 0 }),
+  ]);
+  const manualSteps = await Promise.all([available, unavailable].map(async (product) => ({
+    ...pin(product, "lipstick", true),
+    variantId: (await ProductVariant.findOne({ productId: product._id }))._id,
+  })));
+  const adminPreview = await previewLookShades({ steps: manualSteps }, tone.monk, tone.undertone, {}, { includeManualShades: true });
+  assert.equal(adminPreview.steps[0].shades[0].hex, "#94334B");
+  assert.deepEqual(adminPreview.steps[1].shades, []);
+  const publicMatch = await previewLookShades({ steps: manualSteps }, tone.monk, tone.undertone, {});
+  assert.deepEqual(publicMatch.steps.map(({ shades }) => shades), [[], []]);
 });

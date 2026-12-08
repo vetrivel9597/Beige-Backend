@@ -37,7 +37,8 @@ function rankShades(options, target, settings) {
     .map(({ deltaE, shadeDepth, ...shade }) => ({ ...shade, deltaE: deltaE === null ? null : Number(deltaE.toFixed(2)) }));
 }
 
-async function previewLookShades(recipe, monk, undertone, settings, { allowedProducts, preferences = {}, referenceLab } = {}) {
+async function previewLookShades(recipe, monk, undertone, settings,
+  { allowedProducts, preferences = {}, referenceLab, includeManualShades = false } = {}) {
   const reference = monkSwatches[monk - 1];
   const pinnedIds = recipe.steps.map(({ productId }) => productId).filter(Boolean);
   const automaticRoles = new Set(recipe.steps.filter(({ productId, role, colorRule }) =>
@@ -67,7 +68,13 @@ async function previewLookShades(recipe, monk, undertone, settings, { allowedPro
     const mode = !role && base && (!colorRule?.mode || colorRule.mode === "manual") ? "skin" : colorRule?.mode || "manual";
     if (preferences.ownedRoles?.includes(chosenRole)) return { _id, title, role: chosenRole, product: null, status: "owned", shades: [], required };
     if (id && (!name || (allowedProducts && !allowedProducts.has(id)))) return { _id, title, role: chosenRole, product: null, status: "unavailable", shades: [], required };
-    if (mode === "manual") return { _id, title, role: chosenRole, product: name, status: id ? "manual" : "tutorial", shades: [], required };
+    if (mode === "manual") {
+      const pinned = includeManualShades && id && variantId && variants.get(id)?.find((option) =>
+        option.id === String(variantId) && option.type === "SHADE" && option.stock > 0 &&
+        /^#[0-9a-f]{6}$/i.test(option.shadeProfile?.hex));
+      const shades = pinned ? [{ id: pinned.id, label: pinned.label, hex: pinned.shadeProfile.hex }] : [];
+      return { _id, title, role: chosenRole, product: name, status: id ? "manual" : "tutorial", shades, required };
+    }
     if (!reference) return { _id, title, role: chosenRole, product: name, status: "tone-required", shades: [], required };
     const source = id ? [id] : candidatesByRole.get(chosenRole) || [];
     const candidates = source.flatMap((sourceId) => {

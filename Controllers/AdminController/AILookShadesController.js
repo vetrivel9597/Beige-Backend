@@ -57,7 +57,7 @@ exports.preview = async (req, res, next) => {
       getSettings(),
     ]);
     if (!recipe) return res.status(404).json({ status: false, message: "Recipe not found." });
-    const result = await previewLookShades(recipe, monk, undertone, shadeMatching);
+    const result = await previewLookShades(recipe, monk, undertone, shadeMatching, { includeManualShades: true });
     res.set("Cache-Control", "no-store");
     return res.json({ status: true, ...result });
   } catch (error) { return next(error); }
