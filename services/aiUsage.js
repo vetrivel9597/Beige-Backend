@@ -59,7 +59,7 @@ async function reserveScan(module, provider) {
   if (settings.pauseOnLimit && settings.monthlyScans) query.requests = { $lt: settings.monthlyScans };
   if (settings.pauseOnLimit && settings.monthlyBudgetPaise) query.estimatedPaise = { $lte: settings.monthlyBudgetPaise - charge };
   const reservation = await AIUsageMonth.findOneAndUpdate(query,
-    { $inc: { requests: 1, [module]: 1, estimatedPaise: charge, ...(provider === "claude" ? { advisorRequests: 1 } : {}) } }, { new: true }).lean();
+    { $inc: { requests: 1, [module]: 1, estimatedPaise: charge, ...(["claude", "ollama"].includes(provider) ? { advisorRequests: 1 } : {}) } }, { new: true }).lean();
   const usage = reservation || await AIUsageMonth.findById(month).lean();
   void sendUsageAlerts(usage, settings).catch((error) => console.error("AI usage alert error:", error.message));
   if (!reservation) {

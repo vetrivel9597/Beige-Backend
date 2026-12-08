@@ -8,6 +8,12 @@ const { defaults: defaultUsage } = require("./aiUsageSettings");
 const { defaults: defaultReference } = require("./lookReferenceSettings");
 const { enabled: portraitsEnabled } = require("./aiPortraits");
 const LookRecipe = require("../models/LookRecipe");
+
+// Loaded on use: claudeAdvisor indirectly requires this module.
+function claudeAdvisorEnabled() {
+  const { provider, configured } = require("./claudeAdvisor").getAdvisor();
+  return provider === "claude" && configured;
+}
 const { readCachedConfig } = require("./aiConfigCache");
 const AIStudioSettings = require("../models/AIStudioSettings");
 
@@ -94,7 +100,7 @@ async function publicConfig(req, res, next) {
     }
     if (module === "skin") Object.assign(result, {
       skinTexts, capture, rescanDays, concerns: data.concerns, skinTypes: data.skinTypes,
-      claudeAdvisorEnabled: Boolean(process.env.CLAUDE_ADVISOR_MODEL?.trim() && process.env.ANTHROPIC_API_KEY),
+      claudeAdvisorEnabled: claudeAdvisorEnabled(),
     });
     if (module === "look") {
       const categories = getVisibleCategories(data.categories);

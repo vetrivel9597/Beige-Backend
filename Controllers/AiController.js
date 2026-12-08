@@ -20,7 +20,7 @@ const { monkSwatches } = require("../services/lookShadeMatching");
 const { featureOptions } = require("../services/lookRecipeOptions");
 const { matchLookKit } = require("../services/lookMatchedKits");
 const { findPublishedLook, getLookCategories, getVisibleCategories, lookCategoryKey } = require("../services/aiLookCategories");
-const { adviseSkin } = require("../services/claudeAdvisor");
+const { adviseSkin, getAdvisor } = require("../services/claudeAdvisor");
 const { preparePortrait } = require("../services/aiPortraits");
 const AIAnalysis = require("../models/AIAnalysis");
 const {
@@ -710,7 +710,8 @@ Return valid JSON only in this structure:
     const observed = observedConcerns(aiResult.skinAnalysis?.visibleConcerns, concerns);
     const candidates = configured.bank
       ? getApplicableQuestions(configured.bank, configured.values, undefined, observed).filter(isScoreQuestion) : [];
-    const advisor = req.body.advisorConsent === "true"
+    // A local Ollama advisor keeps scores on our own server, so it needs no third-party consent.
+    const advisor = req.body.advisorConsent === "true" || getAdvisor().local
       ? await adviseSkin({ observations: observed, questions: candidates }) : null;
     if (configured.bank) {
       const pending = advisor ? candidates.filter(({ key }) => advisor.questionKeys.includes(key)) : candidates;
