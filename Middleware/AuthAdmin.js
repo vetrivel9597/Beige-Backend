@@ -4,9 +4,10 @@ const AdminModel = require("../models/adminModule");
 const { checkSession } = require("../Controllers/AdminController/StaffSecurityController");
 
 const reviewerAccountRoutes = new Set([
-  "/auth/me", "/admin-auth", "/admin-logout", "/admin-change-password", "/sidebar-modules",
+  "/auth/me", "/admin-auth", "/admin-check-auth", "/admin-logout", "/admin-change-password", "/sidebar-modules",
   "/sessions/me", "/sessions/me/:sid",
 ]);
+const aiRoutePrefixes = new Set(["/api/admin/v1/ai", "/admin/api/admin/v1/ai"]);
 
 const adminAuth = async (req, res, next) => {
   try {
@@ -50,7 +51,7 @@ const adminAuth = async (req, res, next) => {
 
     if (admin.roleName === "DERMATOLOGIST" && admin.role !== "SUPER_ADMIN") {
       const path = req.route?.path;
-      const blindReview = req.baseUrl === "/api/admin/v1/ai" && typeof path === "string" &&
+      const blindReview = aiRoutePrefixes.has(req.baseUrl) && typeof path === "string" &&
         (path === "/audits" || path.startsWith("/audits/"));
       if (!blindReview && !(req.baseUrl === "/admin" && reviewerAccountRoutes.has(path))) {
         return res.status(403).json({ status: false, message: "This account is limited to blind dermatologist review." });

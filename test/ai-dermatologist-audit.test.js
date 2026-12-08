@@ -26,10 +26,14 @@ test("opted-in photos are encrypted, audited, blind-reviewed and expired", { ski
 
   const app = express();
   app.use(express.json(), cookieParser());
-  app.use("/api/admin/v1/ai", require("../routes/aiAdminRoute"));
+  const aiRoutes = require("../routes/aiAdminRoute");
+  app.use("/api/admin/v1/ai", aiRoutes);
   app.get("/availability", require("../services/aiAvailability").streamAvailability);
   const legacy = express.Router();
-  legacy.get("/legacy-report", require("../Middleware/AuthAdmin"), (_req, res) => res.sendStatus(200));
+  const adminAuth = require("../Middleware/AuthAdmin");
+  legacy.get("/admin-check-auth", adminAuth, (_req, res) => res.sendStatus(200));
+  legacy.get("/legacy-report", adminAuth, (_req, res) => res.sendStatus(200));
+  legacy.use("/api/admin/v1/ai", aiRoutes);
   app.use("/admin", legacy);
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -64,6 +68,9 @@ test("opted-in photos are encrypted, audited, blind-reviewed and expired", { ski
   assert.equal((await Analysis.findById(scan._id).lean()).encryptedPhoto, undefined);
 
   assert.equal((await request(reviewer, "/legacy-report", "GET", undefined, "/admin")).status, 403);
+  assert.equal((await request(reviewer, "/admin-check-auth", "GET", undefined, "/admin")).status, 200);
+  assert.equal((await request(reviewer, "/audits", "GET", undefined, "/admin/api/admin/v1/ai")).status, 200);
+  assert.equal((await request(reviewer, "/scans", "GET", undefined, "/admin/api/admin/v1/ai")).status, 403);
   assert.equal((await request(reviewer, "/scans")).status, 403);
   assert.equal((await request(reviewer, `/scans/${scan.id}/image`)).status, 403);
   assert.equal((await request(reviewer, "/audits", "POST", { size: 1 })).status, 403);

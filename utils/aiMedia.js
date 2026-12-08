@@ -29,7 +29,7 @@ const extractVideoFrames = async (file) => {
         "-loglevel", "error",
         "-i", inputPath,
         "-t", "12",
-        "-vf", "fps=1/4,scale=1024:1024:force_original_aspect_ratio=decrease:force_divisible_by=2",
+        "-vf", "fps=1/4:eof_action=pass,scale=1024:1024:force_original_aspect_ratio=decrease:force_divisible_by=2",
         "-frames:v", "3",
         "-an",
         "-y", outputPattern,

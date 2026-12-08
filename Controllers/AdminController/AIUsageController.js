@@ -66,11 +66,12 @@ exports.updateSettings = async (req, res, next) => {
 };
 
 exports.testModel = async (req, res) => {
-  if (req.body?.provider === "claude") {
+  if (["advisor", "claude"].includes(req.body?.provider)) {
+    const { name } = getAdvisor();
     try {
-      if (await testAdvisor()) return res.json({ status: true, message: "Claude responded and the configured model is available." });
+      if (await testAdvisor()) return res.json({ status: true, message: `${name} responded and the configured advisor model is available.` });
     } catch { /* The provider is currently unreachable. */ }
-    return res.status(503).json({ status: false, message: "Claude credentials or the configured model are unavailable." });
+    return res.status(503).json({ status: false, message: `Unable to verify the configured ${name} advisor model.` });
   }
   try {
     const base = (process.env.OLLAMA_URL || "http://localhost:11434").replace(/\/+$/, "");
