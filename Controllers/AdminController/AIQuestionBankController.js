@@ -1,3 +1,4 @@
+const { invalidatePublicConfig } = require("../../services/aiConfigCache");
 const AIQuestionBank = require("../../models/AIQuestionBank");
 const { getQuestionBank, validateBank, types, effects, effectValues, mandatory } = require("../../services/aiQuestions");
 const { getSkinTypes } = require("../../services/aiSkinTypes");
@@ -43,6 +44,7 @@ exports.save = async (req, res, next) => {
     const saved = revision === 0 ? await AIQuestionBank.create({ _id: module, ...values })
       : await AIQuestionBank.findOneAndUpdate({ _id: module, revision }, { $set: values }, { runValidators: true });
     if (!saved) return conflict();
+    await invalidatePublicConfig();
     const audit = await createAuditLog({
       req, action: "UPDATE", module: module === "skin" ? "SKIN_AI" : "LOOK_AI", targetId: "questions",
       description: "Updated the AI question bank", before, after: values,

@@ -4,6 +4,7 @@ const count = () => ({ type: Number, default: 0 });
 module.exports = mongoose.model("AIUsageMonth", new mongoose.Schema({
   _id: String,
   requests: count(),
+  advisorRequests: count(),
   skin: count(),
   look: count(),
   succeeded: count(),

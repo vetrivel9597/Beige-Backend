@@ -14,6 +14,12 @@ function CheckAdminPermission(moduleName, action) {
         return next();
       }
 
+      // The named reviewer account has a blind workspace, including existing accounts.
+      if (admin.roleName === "DERMATOLOGIST") {
+        if (moduleName === "AI_DERM_AUDIT" && ["view", "edit"].includes(action)) return next();
+        return res.status(403).json({ status: false, message: "This account is limited to blind dermatologist review." });
+      }
+
       const permission = admin.permissions?.find(
         (item) =>
           item.module?.toUpperCase() === moduleName.toUpperCase()

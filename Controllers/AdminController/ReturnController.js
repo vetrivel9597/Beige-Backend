@@ -4,6 +4,9 @@ const Razorpay = require("razorpay");
 const ReturnModel = require("../../models/ReturnModel");
 const Orders = require("../../models/Orders");
 const Warehouse = require("../../models/Warehouse");
+const { changeStoreCredit } = require("../../services/storeCredit");
+const { createAuditLog } = require("../../services/auditLogService");
+const { notifyOrder } = require("../../services/customerNotify");
 const { restockReturn } = require("../../services/orderStock");
 const PaymentDetail = require("../../models/payment-details"); 
 
@@ -826,108 +829,29 @@ exports.receiveReturn = async (req, res) => {
 // POST /issue-return-refund/:id        RECEIVED -> refund
 // ===============================================================
 
-exports.issueReturnRefund = async (req, res) => {
-  try {
-    const { refundType, refundMethod, refundAmount, reason } = req.body;
-
-    if (!["FULL", "PARTIAL"].includes(refundType)) {
-      return sendError(res, 400, "Invalid refund type");
-    }
-
-    if (!["GATEWAY", "STORE_CREDIT"].includes(refundMethod)) {
-      return sendError(res, 400, "Invalid refund method");
-    }
-
-    if (!reason || !reason.trim()) {
-      return sendError(res, 400, "Refund reason is required");
-    }
-
-    const requestedAmount = round2(refundAmount);
-
-    if (!Number.isFinite(requestedAmount) || requestedAmount <= 0) {
-      return sendError(res, 400, "Enter a valid refund amount");
-    }
-
-    const returnDoc = await getReturnById(req.params.id);
-
-    if (!returnDoc) {
-      return sendError(res, 404, "Return request not found");
-    }
-
-    if (returnDoc.status !== "RECEIVED") {
-      return sendError(
-        res,
-        400,
-        "Product must be received before processing a refund"
-      );
-    }
-
-    if (
-      returnDoc.refund?.status === "PROCESSING" ||
-      returnDoc.refund?.status === "SUCCESS"
-    ) {
-      return sendError(
-        res,
-        400,
-        "A refund has already been initiated for this return"
-      );
-    }
-
-    const maximumAmount = getTotalReturnAmount(returnDoc);
-
-    if (requestedAmount > maximumAmount) {
-      return sendError(
-        res,
-        400,
-        `Refund cannot exceed ₹${maximumAmount.toFixed(2)}`
-      );
-    }
-
-    if (refundType === "FULL" && Math.abs(requestedAmount - maximumAmount) > 0.01) {
-      return sendError(
-        res,
-        400,
-        "Full refund amount must match the return amount"
-      );
-    }
-
-    /*
-      IMPORTANT:
-      This only records the refund as PROCESSING. It does NOT call Razorpay
-      or credit a wallet. Connect the Razorpay refund API here for GATEWAY,
-      and the wallet credit for STORE_CREDIT. Set refund.status = "SUCCESS"
-      and status = "REFUNDED" only after the gateway or wallet confirms it.
-    */
-
-    returnDoc.refund = {
-      refundType,
-      amount: requestedAmount,
-      refundMethod,
-      reason: reason.trim(),
-      status: "PROCESSING",
-      processedAt: null,
-    };
-
-    addTimeline(
-      returnDoc,
-      "REFUND_PROCESSING",
-      `Refund of ₹${requestedAmount.toFixed(2)} initiated through ${refundMethod}`,
-      getAdminId(req)
-    );
-
-    await returnDoc.save();
-
-    return sendSuccess(res, "Refund request recorded and is processing", {
-      return: shapeReturn(returnDoc),
-    });
-  } catch (error) {
-    console.error("issueReturnRefund error:", error);
-
-    return sendError(res, 500, error.message || "Failed to process return refund");
+// A write to the order serializes refund claims for different returns against the same order.
+async function claimReturnRefund(returnDoc, refund, session) {
+  const order = await Orders.findOneAndUpdate({ _id: returnDoc.orderId, userid: returnDoc.userid },
+    { $inc: { returnRefundRevision: 1 } }, { session, new: true });
+  if (!order) throw Object.assign(new Error("Order not found"), { status: 404 });
+  if (refund.refundMethod === "STORE_CREDIT" && order.paymentStatus !== "PAID") {
+    throw Object.assign(new Error("The order must be paid before issuing store credit."), { status: 409 });
   }
-};
-
-
+  const booked = await ReturnModel.find({
+    orderId: order._id, _id: { $ne: returnDoc._id },
+    "refund.status": { $in: ["PROCESSING", "SUCCESS"] },
+  }).select("refund.amount").session(session).lean();
+  const remaining = Math.round(order.amount * 100) -
+    booked.reduce((sum, item) => sum + Math.round((item.refund.amount || 0) * 100), 0);
+  if (Math.round(refund.amount * 100) > remaining) {
+    throw Object.assign(new Error(`Remaining refundable order balance is ₹${(Math.max(0, remaining) / 100).toFixed(2)}.`), { status: 409 });
+  }
+  const claimed = await ReturnModel.findOneAndUpdate({
+    _id: returnDoc._id, status: "RECEIVED", "refund.status": { $nin: ["PROCESSING", "SUCCESS"] },
+  }, { $set: { refund: { ...refund, status: "PROCESSING" } } }, { session, new: true });
+  if (!claimed) throw Object.assign(new Error("A refund has already been initiated for this return."), { status: 409 });
+  return { claimed, order };
+}
 
 exports.issueReturnRefund = async (req, res) => {
   try {
@@ -941,7 +865,7 @@ exports.issueReturnRefund = async (req, res) => {
       return sendError(res, 400, "Invalid refund method");
     }
 
-    if (!reason || !reason.trim()) {
+    if (typeof reason !== "string" || !reason.trim() || reason.length > 1000) {
       return sendError(res, 400, "Refund reason is required");
     }
 
@@ -991,9 +915,27 @@ exports.issueReturnRefund = async (req, res) => {
       );
     }
 
+    const refund = { refundType, refundMethod, amount: requestedAmount, reason: reason.trim() };
     if (refundMethod === "STORE_CREDIT") {
-      // TODO: credit the customer's wallet here, then mark the refund SUCCESS
-      return sendError(res, 501, "Store credit refunds are not configured yet");
+      const { claimed, order } = await mongoose.connection.transaction(async (session) => {
+        const result = await claimReturnRefund(returnDoc, refund, session);
+        await changeStoreCredit({
+          key: `return:${returnDoc._id}`, userId: returnDoc.userid, orderId: result.order._id,
+          returnId: returnDoc._id, type: "RETURN_REFUND", amountPaise: Math.round(requestedAmount * 100),
+        }, session);
+        result.claimed.refund.status = "SUCCESS";
+        result.claimed.refund.processedAt = new Date();
+        result.claimed.status = "REFUNDED";
+        addTimeline(result.claimed, "REFUNDED", `₹${requestedAmount.toFixed(2)} issued as store credit`, getAdminId(req));
+        await result.claimed.save({ session });
+        await Orders.updateOne({ _id: result.order._id }, { $inc: { refundAmount: requestedAmount } }, { session });
+        return result;
+      });
+      const audit = await createAuditLog({ req, action: "REFUND", module: "RETURNS", targetId: claimed._id,
+        description: "Issued a return refund as store credit", before: returnDoc.toObject().refund,
+        after: claimed.toObject().refund });
+      notifyOrder("REFUND_ISSUED", { ...order.toObject(), refundAmount: requestedAmount }).catch(() => {});
+      return sendSuccess(res, "Refund issued as store credit", { return: shapeReturn(claimed), auditRecorded: audit.status });
     }
 
     // ---------- find the Razorpay payment ----------
@@ -1017,33 +959,7 @@ exports.issueReturnRefund = async (req, res) => {
       );
     }
 
-    // ---------- lock: only one request can start the refund ----------
-    const locked = await ReturnModel.findOneAndUpdate(
-      {
-        _id: returnDoc._id,
-        status: "RECEIVED",
-        "refund.status": { $nin: ["PROCESSING", "SUCCESS"] },
-      },
-      {
-        $set: {
-          "refund.refundType": refundType,
-          "refund.refundMethod": refundMethod,
-          "refund.amount": requestedAmount,
-          "refund.reason": reason.trim(),
-          "refund.status": "PROCESSING",
-          "refund.processedAt": null,
-        },
-      },
-      { new: true }
-    );
-
-    if (!locked) {
-      return sendError(
-        res,
-        409,
-        "A refund has already been initiated for this return"
-      );
-    }
+    await mongoose.connection.transaction((session) => claimReturnRefund(returnDoc, refund, session));
 
     // ---------- call Razorpay ----------
     try {
@@ -1121,9 +1037,9 @@ exports.issueReturnRefund = async (req, res) => {
       return sendError(res, 502, gatewayErrorMessage(gatewayError));
     }
   } catch (error) {
+    if (error.status) return sendError(res, error.status, error.message);
     console.error("issueReturnRefund error:", error);
-
-    return sendError(res, 500, error.message || "Failed to process return refund");
+    return sendError(res, 500, "Failed to process return refund");
   }
 };
 

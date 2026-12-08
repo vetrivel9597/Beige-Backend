@@ -14,8 +14,14 @@ const { getSettings } = require("../services/aiAvailability");
 const { summarizeResult, describeClient } = require("../services/aiScanSummary");
 const { evaluateSkincareProducts, applyListRules, normalizeSafetyTerm, safetyQuestions } = require("../services/aiSafety");
 const { reserveScan, finishScan } = require("../services/aiUsage");
+const { hexToLab } = require("../utils/shadeColor");
+const { deltaE2000 } = require("../utils/ciede2000");
+const { monkSwatches } = require("../services/lookShadeMatching");
+const { featureOptions } = require("../services/lookRecipeOptions");
 const { matchLookKit } = require("../services/lookMatchedKits");
 const { findPublishedLook, getLookCategories, getVisibleCategories, lookCategoryKey } = require("../services/aiLookCategories");
+const { adviseSkin } = require("../services/claudeAdvisor");
+const { preparePortrait } = require("../services/aiPortraits");
 const AIAnalysis = require("../models/AIAnalysis");
 const {
   getVisionImages,
@@ -86,7 +92,7 @@ function notifyResultsReady(scanId, userId) {
     .catch((error) => console.error("AI results email failed:", error.message));
 }
 
-async function recordAnalysis(req, { mode, result, recipeSlug, answers, preferences, excluded, startedAt, completionId, waitingMs = 0, captureEvidence, tone }) {
+async function recordAnalysis(req, { mode, result, recipeSlug, answers, preferences, excluded, startedAt, completionId, waitingMs = 0, captureEvidence, tone, encryptedPhoto }) {
   const saveResult = req.body.saveResult === "true" && Boolean(req.authUserId);
   try {
     // LOG-27: every scan expires after the configured retention; unsaved scans after at most 90 days.
@@ -108,6 +114,7 @@ async function recordAnalysis(req, { mode, result, recipeSlug, answers, preferen
       recommendedProducts: saveResult ? recommendations : recommendations.map(({ _id }) => ({ _id })),
       ...(saveResult ? {
         expiresAt,
+        ...(encryptedPhoto ? { encryptedPhoto, photoExpiresAt: new Date(Math.min(expiresAt.getTime(), startedAt + retention.photoDays * 86400000)) } : {}),
         userId: req.authUserId,
         answers, excluded, safetyPreferences: { flags: preferences?.flags, exclusions: preferences?.exclusions },
         [mode === "skin" ? "analysis" : "makeup"]: result,
@@ -147,6 +154,31 @@ const isTimeoutError = (error) =>
   error?.name === "TimeoutError" || error?.name === "AbortError";
 
 const modelText = (value, maxLength = 350) => typeof value === "string" ? value.trim().slice(0, maxLength) : "";
+const skinZones = {
+  forehead: "Forehead",
+  t_zone: "T-zone",
+  left_cheek: "Left cheek",
+  right_cheek: "Right cheek",
+  chin: "Chin",
+  under_eyes: "Under-eyes",
+};
+
+function readZoneFindings(entries, concerns) {
+  if (!Array.isArray(entries)) return [];
+  const concernNames = new Map(concerns.map(({ key, name }) => [key, name]));
+  const findings = new Map();
+  for (const entry of entries.slice(0, 24)) {
+    const { zone, key, score, confidence } = entry || {};
+    if (typeof zone !== "string" || !Object.hasOwn(skinZones, zone) || !concernNames.has(key) || !Number.isFinite(score) || score < 0 || score > 1 ||
+        !["medium", "high"].includes(confidence)) continue;
+    const existing = findings.get(zone);
+    if (!existing || score > existing.score) findings.set(zone, {
+      zone, label: skinZones[zone], key, concern: concernNames.get(key), score, confidence,
+    });
+  }
+  return [...findings.values()];
+}
+
 const modelTextList = (value, maxLength) => Array.isArray(value)
   ? value.map((item) => modelText(item)).filter(Boolean).slice(0, maxLength)
   : [];
@@ -174,6 +206,17 @@ async function optimizeImages(file, maxDimension, quality) {
   } catch {
     throw Object.assign(new Error("Unable to read this image. Upload a supported image or video."), { status: 400 });
   }
+}
+
+function estimateSkinTone(input) {
+  if (typeof input !== "string" || !/^\d{1,3},\d{1,3},\d{1,3}$/.test(input)) return null;
+  const rgb = input.split(",").map(Number);
+  if (rgb.some((value) => value > 255)) return null;
+  const lab = hexToLab("#" + rgb.map((value) => value.toString(16).padStart(2, "0")).join(""));
+  if (lab.l < 10 || lab.l > 98 || lab.b <= 0) return null;
+  const distances = monkSwatches.map((hex) => deltaE2000(lab, hexToLab(hex)));
+  const ita = Math.atan2(lab.l - 50, lab.b) * 180 / Math.PI;
+  return { lab, ita: Math.round(ita), monk: distances.indexOf(Math.min(...distances)) + 1 };
 }
 
 const getProductText = (product) => {
@@ -566,6 +609,9 @@ SKIN ANALYSIS:
 - For each concern, return its key, a short visual observation, and confidence (low, medium, or high).
 - Supply a cosmetic appearance score and confidenceScore, each between 0 and 1, when they can be estimated reliably. Otherwise return null.
 - If no concern is clearly visible, return an empty list.
+- Report at most 4 zoneFindings for confidently visible concerns. Each needs a zone from
+  ${JSON.stringify(Object.keys(skinZones))}, a configured concern key, a 0–1 appearance score
+  and confidence (medium or high). Leave unclear zones out.
 
 HAIR ANALYSIS:
 - Use the hair questionnaire answers.
@@ -605,6 +651,7 @@ Return valid JSON only in this structure:
         "confidenceScore": null
       }
     ],
+    "zoneFindings": [{"zone": "left_cheek", "key": "", "score": null, "confidence": "medium"}],
     "imageQuality": "",
     "summary": ""
   },
@@ -657,13 +704,19 @@ Return valid JSON only in this structure:
     );
 
     const aiResult = readModelObject(aiContent);
+    const measuredTone = estimateSkinTone(req.body.cheekColour);
+    const encryptedPhoto = await preparePortrait(req, optimizedImages[0]);
     const productIds = products.map(({ _id }) => String(_id));
+    const observed = observedConcerns(aiResult.skinAnalysis?.visibleConcerns, concerns);
+    const candidates = configured.bank
+      ? getApplicableQuestions(configured.bank, configured.values, undefined, observed).filter(isScoreQuestion) : [];
+    const advisor = req.body.advisorConsent === "true"
+      ? await adviseSkin({ observations: observed, questions: candidates }) : null;
     if (configured.bank) {
-      const observed = observedConcerns(aiResult.skinAnalysis?.visibleConcerns, concerns);
-      const pending = getApplicableQuestions(configured.bank, configured.values, undefined, observed).filter(isScoreQuestion);
+      const pending = advisor ? candidates.filter(({ key }) => advisor.questionKeys.includes(key)) : candidates;
       if (pending.length > 0) {
         const token = jwt.sign({
-          revision: configured.bank.revision, values: configured.values, aiResult, productIds, captureEvidence,
+          revision: configured.bank.revision, values: configured.values, aiResult, productIds, captureEvidence, encryptedPhoto, measuredTone, advisor,
           hairAnswers: answers.filter(({ category }) => category === "Hair"),
           account: req.authUserId ? String(req.authUserId) : null, saveResult: req.body.saveResult === "true",
           completionId: String(new Types.ObjectId()), startedAt, waitingStartedAt: Date.now(),
@@ -671,7 +724,7 @@ Return valid JSON only in this structure:
         return res.json({ success: true, followUp: { token, questions: publicQuestionBank({ questions: pending }).questions } });
       }
     }
-    return await finishSkinScan(req, res, { aiResult, configured, answers, concerns, skinTypes, productIds, startedAt, captureEvidence });
+    return await finishSkinScan(req, res, { aiResult, configured, answers, concerns, skinTypes, productIds, startedAt, captureEvidence, encryptedPhoto, measuredTone, advisor });
   } catch (error) {
     console.error("Skin analysis error:", error);
 
@@ -710,7 +763,7 @@ Return valid JSON only in this structure:
   }
 };
 
-async function finishSkinScan(req, res, { aiResult, configured, answers, concerns, skinTypes, productIds, startedAt, completionId, waitingMs = 0, captureEvidence }) {
+async function finishSkinScan(req, res, { aiResult, configured, answers, concerns, skinTypes, productIds, startedAt, completionId, waitingMs = 0, captureEvidence, encryptedPhoto, measuredTone, advisor }) {
   const { skinAnalysis: skin, hairAnalysis: hair, recommendations: advice } = aiResult;
   const preferences = configured.preferences;
   const removedConcerns = new Set(preferences.concernsToRemove || []);
@@ -732,9 +785,11 @@ async function finishSkinScan(req, res, { aiResult, configured, answers, concern
     skinTypeDescription: skinProfile?.description || "",
     skinTypeSource: skinProfile?.source || null,
     skinToneObservation: modelText(skin?.skinToneObservation),
+    ...(measuredTone ? { tone: measuredTone } : {}),
     imageQuality: modelText(skin?.imageQuality),
-    summary: modelText(skin?.summary),
+    summary: advisor?.summary || modelText(skin?.summary),
     visibleConcerns: observations,
+    zoneFindings: readZoneFindings(skin?.zoneFindings, concerns),
   };
   const hairAnalysis = {
     hairType: modelText(hair?.hairType),
@@ -814,6 +869,7 @@ async function finishSkinScan(req, res, { aiResult, configured, answers, concern
 
   const data = {
     skinAnalysis,
+    ...(advisor ? { advisorModel: advisor.model } : {}),
     hairAnalysis,
     recommendations,
     recommendedProducts,
@@ -829,7 +885,7 @@ async function finishSkinScan(req, res, { aiResult, configured, answers, concern
     noRecommendationsText: recommendedProducts.length ? "" : skinTexts.noRecommendations,
   };
   const savedAnalysisId = await recordAnalysis(req, { mode: "skin", result: data, answers, preferences,
-    excluded: [...currentExclusions, ...listSafety.removed].slice(0, 100), startedAt, completionId, waitingMs, captureEvidence });
+    excluded: [...currentExclusions, ...listSafety.removed].slice(0, 100), startedAt, completionId, waitingMs, captureEvidence, encryptedPhoto });
   return res.json({ success: true, data, savedAnalysisId });
 }
 
@@ -853,13 +909,14 @@ async function finishSkinFollowUp(req, res, next) {
       return res.status(409).json({ success: false, message: "The questionnaire changed. Start a new scan." });
     }
     const observed = observedConcerns(pending.aiResult.skinAnalysis?.visibleConcerns, concerns);
-    const followUp = getApplicableQuestions(bank, pending.values, undefined, observed).filter(isScoreQuestion);
+    const followUp = getApplicableQuestions(bank, pending.values, undefined, observed).filter((question) =>
+      isScoreQuestion(question) && (!pending.advisor || pending.advisor.questionKeys.includes(question.key)));
     const selected = Object.fromEntries(followUp.filter(({ key }) => Object.hasOwn(input, key)).map(({ key }) => [key, input[key]]));
     const configured = validateSubmission(bank, { ...pending.values, ...selected }, undefined, "skin", observed);
     const answers = [...configured.answers, ...pending.hairAnswers];
     req.body.saveResult = pending.saveResult ? "true" : "false";
     return await finishSkinScan(req, res, { aiResult: pending.aiResult, configured, answers, concerns, skinTypes,
-      productIds: pending.productIds, startedAt: pending.startedAt, completionId: pending.completionId, waitingMs: Date.now() - pending.waitingStartedAt, captureEvidence: pending.captureEvidence });
+      productIds: pending.productIds, startedAt: pending.startedAt, completionId: pending.completionId, waitingMs: Date.now() - pending.waitingStartedAt, captureEvidence: pending.captureEvidence, encryptedPhoto: pending.encryptedPhoto, measuredTone: pending.measuredTone, advisor: pending.advisor });
   } catch (error) { return next(error); }
 }
 
@@ -904,7 +961,7 @@ const MakeupAnalyze = async (req, res) => {
       return res.status(400).json({ success: false, message: "Choose a reference tone and undertone, then answer the safety questions." });
     }
     if ([lipColor, foundationShade, look].some((value) => typeof value !== "string" || !value.trim() || value.length > 180) ||
-      (!matchRequested && lipColor === "No lipstick" && foundationShade === "No foundation")) {
+      (!recipe && lipColor === "No lipstick" && foundationShade === "No foundation")) {
       return res.status(400).json({
         success: false,
         message: "Choose at least one lip colour or foundation shade.",
@@ -918,7 +975,7 @@ const MakeupAnalyze = async (req, res) => {
         return res.status(404).json({ success: false, message: "This look category is currently unavailable." });
       }
     }
-    const { answers, preferences } = await readQuestionnaire(req, "look", category);
+    const { answers, preferences, bank } = await readQuestionnaire(req, "look", category);
     const reportedQuality = req.body.captureQuality;
     const captureQuality = typeof reportedQuality === "string" && reportedQuality.trim() ? Number(reportedQuality) : undefined;
     if (reportedQuality !== undefined && (!Number.isFinite(captureQuality) || captureQuality < 0 || captureQuality > 1)) {
@@ -1008,15 +1065,23 @@ K. Bronzer recommendation
 L. Highlighter recommendation
 M. Lip colour compatibility
 N. Complete face base makeup routine
+O. Visible facial feature shapes. Use only these values when confident, otherwise leave the field blank:
+${JSON.stringify(featureOptions)}
 
 Return ONLY valid JSON in this structure:
 
 {
   "skinAnalysis": {
     "visibleSkinTone": "",
-    "possibleUndertone": "",
+    "possibleUndertone": "warm / cool / neutral / olive / unknown",
     "confidence": "Low / Medium / High",
     "observation": ""
+  },
+  "facialFeatures": {
+    "faceShape": "",
+    "eyeShape": "",
+    "lipShape": "",
+    "browShape": ""
   },
   "foundationAnalysis": {
     "selectedShade": "${foundationShade}",
@@ -1110,7 +1175,17 @@ Limit "completeRoutine" to a maximum of 5 steps.
     const analysis = readModelObject(aiResponse);
     delete analysis.referenceStyle;
     if (referenceStyle) analysis.referenceStyle = referenceStyle;
-    const kit = matchRequested ? await matchLookKit(recipe, { monk, undertone }, answers, preferences, req.authUserId) : null;
+    const measured = estimateSkinTone(req.body.cheekColour);
+    const estimatedUndertone = modelText(analysis.skinAnalysis?.possibleUndertone).toLowerCase();
+    const reliableUndertone = modelText(analysis.skinAnalysis?.confidence).toLowerCase() === "high" &&
+      ["warm", "cool", "neutral", "olive"].includes(estimatedUndertone);
+    const estimated = !matchRequested && measured && reliableUndertone;
+    const tone = { monk: monk ?? (estimated ? measured.monk : null),
+      undertone: matchRequested ? undertone : estimated ? estimatedUndertone : null,
+      ...(estimated ? { lab: measured.lab, estimated: true } : {}),
+    };
+    if (measured) analysis.captureTone = { ...measured, ...(estimated ? { undertone: estimatedUndertone } : {}) };
+    const kit = recipe && bank ? await matchLookKit(recipe, tone, answers, preferences, req.authUserId, analysis.facialFeatures || {}) : null;
     const picks = (kit?.result.steps || []).flatMap(({ chosen }) => chosen ? [[chosen.productId, {
       ...chosen, _id: chosen.productId, productname: chosen.productName,
     }]] : []);
@@ -1118,7 +1193,7 @@ Limit "completeRoutine" to a maximum of 5 steps.
     if (kit) analysis.matchedKit = kit.result;
     const savedAnalysisId = await recordAnalysis(req, { mode: "makeup", result: analysis, recipeSlug: recipe?.slug,
       answers, preferences, excluded: kit?.excluded.slice(0, 100), startedAt, captureEvidence: { captureQuality, capturedAngles: ["front"] },
-      tone: { monk, undertone } });
+      tone: { monk: monk ?? measured?.monk, undertone: tone.undertone }, encryptedPhoto: await preparePortrait(req, optimizedImages[0]) });
 
     return res.status(200).json({
       success: true,

@@ -151,6 +151,7 @@ app.use('/user', userRouter);
 app.use('/admin', adminRouter);
 
 app.use(express.static(storefrontBuild, { index: false }));
+app.get('/products/:slug', require('./services/productPage').productPage(storefrontBuild));
 app.get('*', (req, res, next) => {
   if (/^\/(user|admin)(?:\/|$)/.test(req.path) || !req.accepts('html')) return next();
   return res.sendFile(path.join(storefrontBuild, 'index.html'), (error) => {

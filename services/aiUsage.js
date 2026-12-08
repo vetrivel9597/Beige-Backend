@@ -49,7 +49,7 @@ async function logAlert(recipient, threshold, subject, message, result, errorMes
   }).catch((error) => console.error("Failed to record AI usage alert:", error.message));
 }
 
-async function reserveScan(module) {
+async function reserveScan(module, provider) {
   const { usage: settings } = await getSettings();
   const month = currentMonth();
   try { await AIUsageMonth.updateOne({ _id: month }, { $setOnInsert: { _id: month } }, { upsert: true }); }
@@ -59,7 +59,7 @@ async function reserveScan(module) {
   if (settings.pauseOnLimit && settings.monthlyScans) query.requests = { $lt: settings.monthlyScans };
   if (settings.pauseOnLimit && settings.monthlyBudgetPaise) query.estimatedPaise = { $lte: settings.monthlyBudgetPaise - charge };
   const reservation = await AIUsageMonth.findOneAndUpdate(query,
-    { $inc: { requests: 1, [module]: 1, estimatedPaise: charge } }, { new: true }).lean();
+    { $inc: { requests: 1, [module]: 1, estimatedPaise: charge, ...(provider === "claude" ? { advisorRequests: 1 } : {}) } }, { new: true }).lean();
   const usage = reservation || await AIUsageMonth.findById(month).lean();
   void sendUsageAlerts(usage, settings).catch((error) => console.error("AI usage alert error:", error.message));
   if (!reservation) {

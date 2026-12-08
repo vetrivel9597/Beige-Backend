@@ -5,6 +5,7 @@ const Referral = require("../models/Referral");
 const ReferralSettings = require("../models/RefferalSetting");
 const User = require("../models/User");
 const UserCart = require("../models/usercart");
+const { deliveryPincode } = require("../services/checkoutShipping");
 const { getCheckoutQuote } = require("../services/checkoutQuote");
 
 exports.getRewards = async (_req, res) => {
@@ -97,7 +98,8 @@ exports.applyCoupon = async (req, res) => {
         data: { coupon: null, subtotal: 0, shippingCharge: 0, effectiveShippingCharge: 0, discountAmount: 0, totalAmount: 0 },
       });
     }
-    const quote = await getCheckoutQuote(res.locals.user_id, code);
+    const { pincode } = req.body?.data || req.body || {};
+    const quote = await getCheckoutQuote(res.locals.user_id, code, { pincode: deliveryPincode({ pincode }) });
     quote.cart.promoCode = quote.coupon?.code || "";
     quote.cart.CouponDiscount = quote.coupon?.type === "PERCENTAGE" ? quote.couponDiscount : 0;
     await quote.cart.save();

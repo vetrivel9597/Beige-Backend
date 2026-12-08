@@ -1,14 +1,15 @@
+const { invalidatePublicConfig } = require("../services/aiConfigCache");
 const { isValidObjectId } = require("mongoose");
 const LookRecipe = require("../models/LookRecipe");
 const Product = require("../models/Product");
 const { getCartAttribution, markCartAddition } = require("../services/aiAttribution");
 const { addProductsToCart } = require("../services/cartProducts");
-const { roles, finishes, coverages, families } = require("../services/lookRecipeOptions");
+const { roles, finishes, coverages, families, featureOptions } = require("../services/lookRecipeOptions");
 const { createAuditLog } = require("../services/auditLogService");
 const { everydayCategory, celebrityCategory, getLookCategories, getVisibleCategories,
   lookCategoryKey, canDisplayLook, findPublishedLook, parseImageUrl } = require("../services/aiLookCategories");
 const { loadKitCatalog, resolveLookSteps, kitAvailable } = require("../services/lookKitCatalog");
-const { evaluateLookProducts } = require("../services/aiSafety");
+const { evaluateLookProducts, applyListRules } = require("../services/aiSafety");
 const { getMatchedSelections } = require("../services/lookMatchedKits");
 const { loadCatalogVariants } = require("../services/catalogVariants");
 
@@ -22,7 +23,7 @@ exports.adminList = async (req, res, next) => {
       getLookCategories(),
     ]);
     const variants = await loadCatalogVariants(products);
-    return res.json({ status: true, recipes, categories, options: { roles, finishes, coverages, families }, products: products.map(({ variants: embedded, ...product }) => ({
+    return res.json({ status: true, recipes, categories, options: { roles, finishes, coverages, families, featureOptions }, products: products.map(({ variants: embedded, ...product }) => ({
       ...product,
       variants: variants.get(String(product._id)).map(({ id, label, stock }) => ({ id, label, stock })),
     })) });
@@ -51,8 +52,19 @@ function parseRecipe(body) {
         (mode !== "manual" && !role && !step.productId) ||
         (mode === "relative" && (!Number.isInteger(offset) || offset < -9 || offset > 9)) ||
         (mode === "family" && !families.includes(family)) || tutorialImage === null || tutorialVideo === null) return null;
+    const placements = step.placements ?? [];
+    const seen = new Set();
+    if (!Array.isArray(placements) || placements.length > 12 || placements.some((placement) => {
+      const { feature, shape, instruction: text } = placement || {};
+      if (typeof feature !== "string" || !Object.hasOwn(featureOptions, feature) ||
+          !featureOptions[feature].includes(shape) || typeof text !== "string" || !text.trim() || text.length > 400 ||
+          seen.has(feature + "/" + shape)) return true;
+      seen.add(feature + "/" + shape);
+      return false;
+    })) return null;
     parsed.push({
       title, instruction, role, required, finish, coverage, tutorialImage, tutorialVideo,
+      placements: placements.map(({ feature, shape, instruction: text }) => ({ feature, shape, instruction: text.trim() })),
       colorRule: { mode, offset: mode === "relative" ? offset : 0, family: mode === "family" ? family : "" },
       productId: step.productId ? step.productId.toLowerCase() : null,
       variantId: step.variantId ? step.variantId.toLowerCase() : null,
@@ -127,6 +139,7 @@ exports.save = async (req, res, next) => {
       ? await LookRecipe.findByIdAndUpdate(id, recipe, { new: true, runValidators: true })
       : await LookRecipe.create(recipe);
     if (!saved) return res.status(404).json({ status: false, message: "Recipe not found." });
+    await invalidatePublicConfig();
     const audit = await createAuditLog({
       req, action: id ? "UPDATE" : "CREATE", module: "LOOK_AI", targetId: saved.id, targetName: saved.name,
       description: id ? "Updated a LookAI look" : "Created a LookAI look", before, after: recipe,
@@ -151,13 +164,17 @@ exports.publicList = async (req, res, next) => {
       .sort((a, b) => categoryOrder.get(lookCategoryKey(a)) - categoryOrder.get(lookCategoryKey(b)));
     const pinnedIds = [...new Set(records.flatMap(({ steps }) => steps.flatMap(({ productId }) =>
       productId ? [String(productId)] : [])))];
-    const [catalog, { eligible }] = await Promise.all([loadKitCatalog(records), evaluateLookProducts([], undefined, {}, pinnedIds)]);
-    const safeIds = new Set(eligible.map(({ _id }) => String(_id)));
+    const [catalog, safety] = await Promise.all([loadKitCatalog(records), evaluateLookProducts([], undefined, {}, pinnedIds)]);
+    const eligible = new Map(safety.eligible.map((product) => [String(product._id), product]));
     const recipes = records.map((record) => {
       const { name, slug, steps, description, coverImage, beforeImage, afterImage, difficulty, minutes,
         occasionTags, featured, inspiredBy, imageCredit } = record;
-      const listed = resolveLookSteps(steps, catalog)
-        .map((step) => step.product && !safeIds.has(String(step.product._id)) ? { ...step, product: null } : step);
+      const resolved = resolveLookSteps(steps, catalog);
+      const ids = [...new Set(resolved.flatMap(({ product }) => product ? [String(product._id)] : []))];
+      const kept = applyListRules(ids.map((id) => eligible.get(id)).filter(Boolean), safety);
+      const safeIds = new Set(kept.products.map(({ _id }) => String(_id)));
+      const listed = resolved.map((step) => step.product && !safeIds.has(String(step.product._id))
+        ? { ...step, product: null, cartChoice: null } : step);
       return {
         name, slug, category: lookCategoryKey(record), description, coverImage, beforeImage, afterImage,
         difficulty, minutes, occasionTags, featured,
@@ -175,21 +192,27 @@ exports.addKit = async (req, res, next) => {
   try {
     const recipe = await findPublishedLook(req.params.slug, "steps updatedAt");
     if (!recipe) return res.status(404).json({ status: false, message: "Recipe not found." });
-    const { scanId, ownedRoles = [], matchToken } = req.body?.data || req.body || {};
+    const { scanId, ownedRoles = [], matchToken, productId } = req.body?.data || req.body || {};
     if (!Array.isArray(ownedRoles) || ownedRoles.length > roles.length ||
         ownedRoles.some((role) => !roles.includes(role))) {
       return res.status(400).json({ status: false, message: "Choose valid categories for products you already own." });
     }
+    if (productId !== undefined && (!matchToken || typeof productId !== "string" || !/^[a-f0-9]{24}$/i.test(productId))) {
+      return res.status(400).json({ status: false, message: "Choose a product from a current look match." });
+    }
     let selections;
     if (matchToken) {
-      selections = await getMatchedSelections(recipe, matchToken, res.locals.user_id);
+      selections = await getMatchedSelections(recipe, matchToken, res.locals.user_id, productId);
     } else {
       const catalog = await loadKitCatalog([recipe]);
       const pinned = recipe.steps.flatMap(({ productId }) => productId ? [productId] : []);
-      const { eligible } = await evaluateLookProducts([], undefined, {}, pinned);
-      const safeIds = new Set(eligible.map(({ _id }) => String(_id)));
-      const steps = resolveLookSteps(recipe.steps, catalog).filter(({ role }) => !ownedRoles.includes(role))
-        .map((step) => step.product && !safeIds.has(String(step.product._id)) ? { ...step, product: null } : step);
+      const safety = await evaluateLookProducts([], undefined, {}, pinned);
+      const eligible = new Map(safety.eligible.map((product) => [String(product._id), product]));
+      const resolved = resolveLookSteps(recipe.steps, catalog).filter(({ role }) => !ownedRoles.includes(role));
+      const orderedIds = [...new Set(resolved.flatMap(({ product }) => product ? [String(product._id)] : []))];
+      const kept = applyListRules(orderedIds.map((id) => eligible.get(id)).filter(Boolean), safety);
+      const safeIds = new Set(kept.products.map(({ _id }) => String(_id)));
+      const steps = resolved.map((step) => step.product && !safeIds.has(String(step.product._id)) ? { ...step, product: null } : step);
       if (!kitAvailable(steps)) {
         return res.status(409).json({ status: false, message: "Some required products in this kit are unavailable." });
       }
@@ -209,6 +232,7 @@ exports.remove = async (req, res, next) => {
     if (!isValidObjectId(req.params.id)) return res.status(400).json({ status: false, message: "Invalid look ID." });
     const before = await LookRecipe.findByIdAndDelete(req.params.id).lean();
     if (!before) return res.status(404).json({ status: false, message: "Recipe not found." });
+    await invalidatePublicConfig();
     const audit = await createAuditLog({
       req, action: "DELETE", module: "LOOK_AI", targetId: req.params.id, targetName: before.name,
       description: "Deleted a LookAI look", before,

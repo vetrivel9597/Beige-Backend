@@ -367,7 +367,7 @@ function applyListRules(products, { facts, rules, safetyTagsByProduct, fired = [
         if (group.length > 1) {
           const drop = new Set(group.slice(1).map((product) => String(product._id)));
           removed.push(...group.slice(1).map((product) => ({ productId: String(product._id), name: product.productname,
-            reasons: [`${rule.name}: only one ${action.values.join("/")} product kept`] })));
+            reasons: [`${rule.name}: only one ${action.values.join("/")} product kept`], ruleIds: [rule.id] })));
           kept = kept.filter((product) => !drop.has(String(product._id)));
           applied = true;
         }

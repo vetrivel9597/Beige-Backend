@@ -1,10 +1,11 @@
 const { isObjectIdOrHexString } = require("mongoose");
+const { viewPortrait } = require("../../services/aiPortraits");
 const AIStudioSettings = require("../../models/AIStudioSettings");
 const AIAnalysis = require("../../models/AIAnalysis");
 const Orders = require("../../models/Orders");
 const Admin = require("../../models/adminModule");
 const Returns = require("../../models/ReturnModel");
-const { getSettings, defaultSkinTexts } = require("../../services/aiAvailability");
+const { publishAvailability, getSettings, defaultSkinTexts } = require("../../services/aiAvailability");
 const { createAuditLog } = require("../../services/auditLogService");
 
 const reviewStatuses = ["NEW", "REVIEWED", "ACTION_TAKEN", "NO_ACTION"];
@@ -39,6 +40,7 @@ exports.updateAvailability = async (req, res, next) => {
       ? await AIStudioSettings.create(values)
       : await AIStudioSettings.findOneAndUpdate({ _id: "storefront", revision }, { $set: values });
     if (!result) return conflict();
+    publishAvailability(values);
     const audit = await createAuditLog({
       req, action: "UPDATE", module: "AI_SCAN_LOGS", targetId: "storefront",
       description: "Changed storefront AI availability", before, after: values,
@@ -263,7 +265,7 @@ exports.getScan = async (req, res, next) => {
   try {
     if (!isObjectIdOrHexString(req.params.id)) return res.sendStatus(404);
     const scan = await AIAnalysis.findById(req.params.id)
-      .select("mode userId analysis makeup recommendedProducts createdAt consentedAt recipeSlug firstCartAt flaggedAt feedback model processingMs captureQuality capturedAngles answers excluded summary client")
+      .select("mode userId analysis makeup recommendedProducts createdAt consentedAt recipeSlug firstCartAt flaggedAt feedback model processingMs captureQuality capturedAngles answers excluded summary client customerOptedIn photoExpiresAt")
       .lean();
     if (!scan) return res.sendStatus(404);
     const paidOrders = await Orders.find({ "product.aiAttributions.scanId": scan._id, paymentStatus: "PAID" })
@@ -272,7 +274,9 @@ exports.getScan = async (req, res, next) => {
     const returns = paidOrders.length ? await Returns.find({ orderId: { $in: paidOrders.map(({ _id }) => _id) } })
       .select("returnId status").limit(25).lean() : [];
     res.set("Cache-Control", "no-store");
-    return res.json({ status: true, scan: { ...scan, paidOrders, returns } });
+    const { customerOptedIn, photoExpiresAt, ...details } = scan;
+    return res.json({ status: true, scan: { ...details, paidOrders, returns,
+      hasPhoto: customerOptedIn === true && photoExpiresAt > new Date() } });
   } catch (error) { return next(error); }
 };
 
@@ -322,4 +326,9 @@ exports.updateFlag = async (req, res, next) => {
     });
     return res.json({ status: true, flaggedAt, auditRecorded: audit.status });
   } catch (error) { return next(error); }
+};
+
+exports.getScanImage = async (req, res, next) => {
+  if (!/^[a-f0-9]{24}$/i.test(req.params.id)) return res.sendStatus(404);
+  try { return await viewPortrait(req, res, req.params.id); } catch (error) { return next(error); }
 };

@@ -3,6 +3,11 @@ const jwt = require("jsonwebtoken");
 const AdminModel = require("../models/adminModule");
 const { checkSession } = require("../Controllers/AdminController/StaffSecurityController");
 
+const reviewerAccountRoutes = new Set([
+  "/auth/me", "/admin-auth", "/admin-logout", "/admin-change-password", "/sidebar-modules",
+  "/sessions/me", "/sessions/me/:sid",
+]);
+
 const adminAuth = async (req, res, next) => {
   try {
     const token = req.cookies.admin_auth_token;
@@ -41,6 +46,15 @@ const adminAuth = async (req, res, next) => {
     // Tokens issued since session tracking carry a session id that can be signed out on its own.
     if (decoded.sid && !(await checkSession(decoded.sid, admin._id))) {
       return res.status(401).json({ status: false, message: "Session expired. Please login again." });
+    }
+
+    if (admin.roleName === "DERMATOLOGIST" && admin.role !== "SUPER_ADMIN") {
+      const path = req.route?.path;
+      const blindReview = req.baseUrl === "/api/admin/v1/ai" && typeof path === "string" &&
+        (path === "/audits" || path.startsWith("/audits/"));
+      if (!blindReview && !(req.baseUrl === "/admin" && reviewerAccountRoutes.has(path))) {
+        return res.status(403).json({ status: false, message: "This account is limited to blind dermatologist review." });
+      }
     }
 
     req.admin = admin;

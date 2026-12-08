@@ -1,4 +1,4 @@
-const { publicConfig, requireEnabled } = require("../services/aiAvailability");
+const { publicConfig, requireEnabled, streamAvailability } = require("../services/aiAvailability");
 const LookRecipes = require("../Controllers/LookRecipesController");
 var express = require("express");
 var router = express.Router();
@@ -9,7 +9,6 @@ const categoryModule = require('../models/categories');
 const adminAuth = require("../Middleware/adminAuth");
 const CheckAdminPermission = require("../Middleware/CheckAdminPermission");
 const userauth = require("../Middleware/auth")
-const siteSetting = require("../models/siteSetting.js")
 const { uploads } = require("../cloudinary/storage");
 const paymentController = require('../Controllers/payment.js');
 const optionalAuth = require('../Middleware/optionalAuth');
@@ -168,12 +167,7 @@ router.get('/api/catalog', async (req, res, next) => {
     res.json({ status: true, categories, products });
   } catch (error) { next(error); }
 });
-router.get('/api/checkout-settings', async (req, res, next) => {
-  try {
-    const settings = await siteSetting.findOne({});
-    res.json({ status: true, Gst: settings?.tax_Rate || 0, Shipping: settings?.ShippingCharge || 0, razorpayKeyId: process.env.RAZORPAY_KEY_ID || '' });
-  } catch (error) { next(error); }
-});
+router.get('/api/checkout-settings', require("../services/checkoutShipping").checkoutSettings);
 router.get('/api/faqs', async (req, res, next) => {
   try { res.json({ status: true, faqs: await faqModule.find().sort({ createdAt: -1 }) }); }
   catch (error) { next(error); }
@@ -205,6 +199,7 @@ router.post('/api/account/deletion-request', userauth, async (req, res, next) =>
   } catch (error) { return next(error); }
 });
 router.get('/api/v1/ai/config', publicConfig);
+router.get('/api/v1/ai/availability', streamAvailability);
 router.post('/api/v1/ai/events', require('../services/aiFunnel').recordEvent);
 router.get('/api/ai/look-recipes', requireEnabled('look'), LookRecipes.publicList);
 router.post('/api/ai/look-recipes/:slug/kit', userauth, requireEnabled('look'), LookRecipes.addKit);
@@ -237,10 +232,7 @@ router.get('/my-orders', userauth, Userroute.getuserorders);
 router.post('/api/v1/orders/:id/cancel', userauth, require('../services/orderCancellation').customerCancel);
 router.get('/my-address', userauth, Userroute.getAddresses);
 router.get('/cart', Userroute.viewcart);
-router.get('/shipping', async (req, res, next) => {
-  try { const settings = await siteSetting.findOne({}); res.json({ status: true, Gst: settings?.tax_Rate || 0, Shipping: settings?.ShippingCharge || 0, razorpayKeyId: process.env.RAZORPAY_KEY_ID || '' }); }
-  catch (error) { next(error); }
-});
+router.get('/shipping', require("../services/checkoutShipping").checkoutSettings);
 router.get('/category/:categoryname', (req, res, next) => { req.query.categoryname = req.params.categoryname.replace(/-/g, ' '); return Userroute.Category(req, res, next); });
 router.get('/haircare', (req, res) => Userroute.searchItem({ query: { q: 'hair' } }, res));
 
@@ -335,6 +327,7 @@ router.post("/cart", userauth, Userroute.cart);
 
 
 
+router.get("/api/v1/store-credit", userauth, require("../services/storeCredit").getBalance);
 router.post("/create-order", userauth, paymentController.createOrder);
 router.post("/verify-payments", userauth, paymentController.verifyPayment);
 router.post("/past-orders", userauth, paymentController.pastOrder);

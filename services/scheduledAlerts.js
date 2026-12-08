@@ -7,6 +7,7 @@ const mongoose = require("mongoose");
 const Product = require("../models/Product");
 const Inventory = require("../models/Inventory");
 const Settings = require("../models/Settings");
+const { purgeExpiredPortraits } = require("./aiPortraits");
 const AIAnalysis = require("../models/AIAnalysis");
 const NotificationLog = require("../models/NotificationLog");
 const { sendNotification } = require("./NotificationService");
@@ -117,7 +118,7 @@ async function rescanReminders(now = new Date()) {
 }
 
 async function runAll(now = new Date()) {
-  for (const [name, job] of [["product slugs", () => ensureProductSlugs()], ["low-stock", lowStockDigest], ["expiry", expiryDigest], ["re-scan", rescanReminders]]) {
+  for (const [name, job] of [["product slugs", () => ensureProductSlugs()], ["low-stock", lowStockDigest], ["expiry", expiryDigest], ["re-scan", rescanReminders], ["scan photo expiry", purgeExpiredPortraits]]) {
     try { await job(now); } catch (error) { console.error(`Scheduled ${name} alert failed:`, error.message); }
   }
 }

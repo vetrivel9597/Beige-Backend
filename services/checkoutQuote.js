@@ -4,9 +4,7 @@ const CouponUsage = require("../models/CouponUsage");
 const UserCart = require("../models/usercart");
 const Orders = require("../models/Orders");
 const { getLiveOffers, priceLine, productPrice } = require("../utils/cartPricing");
-const SiteSetting = require("../models/siteSetting");
-
-const FREE_SHIPPING_THRESHOLD = 1499;
+const { getShippingOptions } = require("./checkoutShipping");
 
 const quoteError = (message, status = 400) => Object.assign(new Error(message), { status });
 
@@ -19,7 +17,7 @@ const eligibleLine = (line, coupon) => {
   return true;
 };
 
-async function getCheckoutQuote(userId, requestedCode) {
+async function getCheckoutQuote(userId, requestedCode, { pincode, requireServiceable } = {}) {
   const cart = await UserCart.findOne({ userid: userId }).populate("product.productid");
   if (!cart?.product?.length) throw quoteError("Your cart is empty.");
 
@@ -54,9 +52,8 @@ async function getCheckoutQuote(userId, requestedCode) {
   subtotal = Number(subtotal.toFixed(2));
   originalSubtotal = Number(originalSubtotal.toFixed(2));
 
-  const setting = await SiteSetting.findOne({}).select("ShippingCharge").lean();
-  const configuredShipping = Number(setting?.ShippingCharge || 0);
-  const shippingCharge = subtotal >= FREE_SHIPPING_THRESHOLD ? 0 : configuredShipping;
+  const { shippingRate, freeShippingThreshold } = await getShippingOptions(pincode, { requireServiceable });
+  const shippingCharge = subtotal >= freeShippingThreshold ? 0 : shippingRate;
   const code = String(requestedCode === undefined ? cart.promoCode || "" : requestedCode).trim().toUpperCase();
 
   let coupon = null;

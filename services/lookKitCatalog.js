@@ -17,13 +17,13 @@ async function loadKitCatalog(recipes) {
 function resolveLookSteps(steps, { byId, variants, roles }) {
   const selections = new Map(steps.filter(({ variantId }) => variantId)
     .map(({ productId, variantId }) => [String(productId), String(variantId)]));
-  return steps.map(({ _id, title, instruction, productId, role, required, tutorialImage, tutorialVideo, colorRule }) => {
+  return steps.map(({ _id, title, instruction, productId, role, required, tutorialImage, tutorialVideo, placements, colorRule }) => {
     const id = String(productId);
     const product = byId.get(id);
     const choice = product && resolveCartVariant(product, variants.get(id), selections.get(id));
     const awaitingMatch = !productId && Boolean(colorRule?.mode && colorRule.mode !== "manual");
     return {
-      _id, title, instruction, role: role || roles.get(id), required, tutorialImage, tutorialVideo, awaitingMatch,
+      _id, title, instruction, role: role || roles.get(id), required, tutorialImage, tutorialVideo, placements, awaitingMatch,
       hasProduct: Boolean(productId) || awaitingMatch,
       product: choice?.stock > 0 ? {
         _id: product._id, productname: product.productname, variantLabel: choice.variantId ? choice.label : null,

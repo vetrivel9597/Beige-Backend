@@ -1,3 +1,4 @@
+const { invalidatePublicConfig } = require("../../services/aiConfigCache");
 const AIConcernLibrary = require("../../models/AIConcernLibrary");
 const { getSkinTypes } = require("../../services/aiSkinTypes");
 const { getRoutineTemplates } = require("../../services/aiRoutines");
@@ -56,6 +57,7 @@ function changeConcern(action) {
         ? await AIConcernLibrary.create(values)
         : await AIConcernLibrary.findOneAndUpdate({ _id: "skin", revision }, { $set: values }, { runValidators: true });
       if (!saved) return conflict();
+      await invalidatePublicConfig();
       const audit = await createAuditLog({
         req, action, module: "SKIN_AI", targetId: key || after?.key || "concerns",
         targetName: after?.name || before?.name || "Concern library",

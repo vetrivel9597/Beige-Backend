@@ -20,6 +20,7 @@ const MODULES = exports.MODULES = [
   "LOOK_AI",
   "AI_SAFETY",
   "AI_SCAN_LOGS",
+  "AI_DERM_AUDIT",
   "MARKETING",
   "CMS",
   "NOTIFICATIONS",
@@ -69,14 +70,15 @@ const ROLE_PRESETS = exports.ROLE_PRESETS = {
       ...grant(["view"], "DASHBOARD", "REPORTS"),
       ...grant(ALL, "SKIN_AI", "LOOK_AI", "AI_SAFETY"),
       ...grant(["view", "edit", "export"], "AI_SCAN_LOGS"),
+      ...grant(["view", "create", "export"], "AI_DERM_AUDIT"),
       ...grant(["view", "edit"], "PRODUCT", "SHADES"),
     ],
   },
   DERMATOLOGIST: {
     label: "Dermatologist",
-    description: "Reviews AI scans, feedback and safety rules without changing them.",
+    description: "Labels opted-in SkinAI photos in blind review batches.",
     grants: [
-      ...grant(["view"], "AI_SCAN_LOGS", "AI_SAFETY", "SKIN_AI"),
+      ...grant(["view", "edit"], "AI_DERM_AUDIT"),
     ],
   },
 };

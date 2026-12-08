@@ -12,14 +12,19 @@ function sameToken(given, expected) {
   return a.length === b.length && a.length > 0 && crypto.timingSafeEqual(a, b);
 }
 
-function classify(status) {
+const trackedCodes = {
+  6: "IN_TRANSIT", 7: "DELIVERED", 9: "RTO_IN_TRANSIT", 10: "RTO", 17: "OUT_FOR_DELIVERY",
+  18: "IN_TRANSIT", 38: "IN_TRANSIT", 42: "IN_TRANSIT", 46: "RTO_IN_TRANSIT",
+};
+
+function classify(status, code) {
   const text = String(status || "").toUpperCase().replace(/[_-]+/g, " ").trim();
   if (/^RTO (DELIVERED|RECEIVED)/.test(text)) return "RTO";
   if (text.startsWith("RTO")) return "RTO_IN_TRANSIT";
   if (text === "DELIVERED") return "DELIVERED";
   if (text === "OUT FOR DELIVERY") return "OUT_FOR_DELIVERY";
   if (["SHIPPED", "IN TRANSIT", "PICKED UP", "REACHED AT DESTINATION HUB"].includes(text)) return "IN_TRANSIT";
-  return null;
+  return trackedCodes[Number(code)] || null;
 }
 
 const note = (status, comment, now) => ({ status, comment: comment.slice(0, 300), changedAt: now });
@@ -30,14 +35,15 @@ async function handleCourierWebhook(req, res) {
   const body = req.body?.data && !req.body.awb ? req.body.data : req.body || {};
   const awb = String(body.awb || body.awb_code || "").trim();
   const raw = String(body.current_status || body.shipment_status || "").trim();
-  if (!awb || !raw) return res.status(200).json({ status: true, ignored: "Missing awb or status." });
-  const kind = classify(raw);
+  const code = body.current_status_id ?? body.shipment_status_id;
+  if (!awb || (!raw && code === undefined)) return res.status(200).json({ status: true, ignored: "Missing awb or status." });
+  const kind = classify(raw, code);
   // Always answer 200 so the courier does not retry an update we deliberately ignore.
   if (!kind) return res.json({ status: true, ignored: `Status "${raw.slice(0, 60)}" needs no action.` });
   const order = await Order.findOne({ $or: [{ trackingNumber: awb }, { "shipment.trackingNumber": awb }] }).select("_id orderStatus");
   if (!order) return res.json({ status: true, ignored: "No order has this tracking number." });
   const now = new Date();
-  const comment = `Courier update: ${raw}`;
+  const comment = `Courier update: ${raw || kind}`;
   try {
     if (kind === "OUT_FOR_DELIVERY") {
       await Order.updateOne({ _id: order._id, orderStatus: "SHIPPED" }, {

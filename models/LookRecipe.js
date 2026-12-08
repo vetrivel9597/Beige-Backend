@@ -12,6 +12,7 @@ const StepSchema = new mongoose.Schema({
     offset: { type: Number, default: 0 },
     family: { type: String, default: "" },
   },
+  placements: [{ _id: false, feature: String, shape: String, instruction: { type: String, maxlength: 400 } }],
   tutorialImage: { type: String, default: "" },
   tutorialVideo: { type: String, default: "" },
   productId: { type: mongoose.Schema.Types.ObjectId, ref: "Product", default: null },

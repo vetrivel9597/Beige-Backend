@@ -8,6 +8,8 @@ const AIAnalysisSchema = new mongoose.Schema({
   recommendedProducts: { type: [mongoose.Schema.Types.Mixed], default: [] },
   consentedAt: { type: Date, required: true },
   createdAt: { type: Date, default: Date.now, index: true },
+  encryptedPhoto: { type: String, select: false },
+  photoExpiresAt: { type: Date, index: true },
   customerOptedIn: { type: Boolean, default: false },
   // Customer emails: "AI results ready" and the re-scan reminder are each sent at most once per scan.
   resultsNotifiedAt: { type: Date, default: null },

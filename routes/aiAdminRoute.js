@@ -13,7 +13,17 @@ const routines = require("../Controllers/AdminController/AIRoutineController");
 const capture = require("../Controllers/AdminController/AICaptureSettingsController");
 const usage = require("../Controllers/AdminController/AIUsageController");
 const questions = require("../Controllers/AdminController/AIQuestionBankController");
+const derm = require("../Controllers/AdminController/AIDermAuditController");
 const studio = require("../Controllers/AdminController/AIStudioController");
+
+function safetyEditor(action) {
+  return (req, res, next) => {
+    if (req.admin.role !== "SUPER_ADMIN" && req.admin.roleName !== "AI_MANAGER") {
+      return res.status(403).json({ status: false, message: "Safety rule changes require a Super Admin or AI Manager." });
+    }
+    return permission("AI_SAFETY", action)(req, res, next);
+  };
+}
 
 function questionPermission(action) {
   return (req, res, next) => {
@@ -22,6 +32,14 @@ function questionPermission(action) {
     return permission(module === "skin" ? "SKIN_AI" : "LOOK_AI", action)(req, res, next);
   };
 }
+
+router.get("/audits", auth, permission("AI_DERM_AUDIT", "view"), derm.list);
+router.post("/audits", auth, permission("AI_DERM_AUDIT", "create"), derm.create);
+router.get("/audits/trend", auth, permission("AI_DERM_AUDIT", "export"), derm.trend);
+router.get("/audits/:id", auth, permission("AI_DERM_AUDIT", "view"), derm.detail);
+router.get("/audits/:id/report", auth, permission("AI_DERM_AUDIT", "export"), derm.report);
+router.get("/audits/:id/cases/:caseId/image", auth, permission("AI_DERM_AUDIT", "edit"), derm.image);
+router.post("/audits/:id/cases/:caseId/label", auth, permission("AI_DERM_AUDIT", "edit"), derm.label);
 
 router.get("/questions", auth, questionPermission("view"), questions.list);
 router.patch("/questions", auth, questionPermission("edit"), questions.save);
@@ -36,6 +54,7 @@ router.patch("/settings/kill-switch", auth, requireAdminRole(), studio.updateAva
 router.get("/scans", auth, permission("AI_SCAN_LOGS", "view"), studio.listScans);
 router.get("/scans/export", auth, permission("AI_SCAN_LOGS", "view"), permission("AI_SCAN_LOGS", "export"), studio.exportScans);
 router.patch("/scans/:id/flag", auth, permission("AI_SCAN_LOGS", "edit"), studio.updateFlag);
+router.get("/scans/:id/image", auth, permission("AI_SCAN_LOGS", "edit"), studio.getScanImage);
 router.get("/scans/:id", auth, permission("AI_SCAN_LOGS", "view"), studio.getScan);
 router.get("/feedback", auth, permission("AI_SCAN_LOGS", "view"), studio.listFeedback);
 router.patch("/feedback/:id", auth, permission("AI_SCAN_LOGS", "edit"), studio.reviewFeedback);
@@ -67,12 +86,12 @@ router.patch("/shade-match-settings", auth, permission("LOOK_AI", "edit"), lookS
 router.post("/looks/:id/preview", auth, permission("LOOK_AI", "view"), lookShades.preview);
 // Module 13 safety rules. SAF-11: only staff with AI_SAFETY create/edit/delete (Super Admin, AI Manager) change rules.
 router.get("/rules", auth, permission("AI_SAFETY", "view"), safety.getRules);
-router.post("/rules", auth, permission("AI_SAFETY", "create"), safety.createRule);
-router.patch("/rules/reorder", auth, permission("AI_SAFETY", "edit"), safety.reorderRules);
+router.post("/rules", auth, safetyEditor("create"), safety.createRule);
+router.patch("/rules/reorder", auth, safetyEditor("edit"), safety.reorderRules);
 router.post("/rules/test", auth, permission("AI_SAFETY", "view"), safety.testRules);
 router.post("/rules/replay/:scanId", auth, permission("AI_SAFETY", "view"), permission("AI_SCAN_LOGS", "view"), safety.replayScan);
 router.post("/rules/:id/replay/:scanId", auth, permission("AI_SAFETY", "view"), permission("AI_SCAN_LOGS", "view"), safety.replayScan);
-router.patch("/rules/:id", auth, permission("AI_SAFETY", "edit"), safety.updateRule);
-router.delete("/rules/:id", auth, permission("AI_SAFETY", "delete"), safety.deleteRule);
+router.patch("/rules/:id", auth, safetyEditor("edit"), safety.updateRule);
+router.delete("/rules/:id", auth, safetyEditor("delete"), safety.deleteRule);
 
 module.exports = router;

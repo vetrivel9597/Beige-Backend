@@ -71,9 +71,9 @@ function trimAttributions(line, remaining) {
   });
 }
 
-async function removePurchasedItems(userId, checkoutId, snapshot) {
+async function removePurchasedItems(userId, checkoutId, snapshot, session) {
   for (let attempt = 0; attempt < 4; attempt += 1) {
-    const cart = await Cart.findOne({ userid: userId }).select("+processedCheckoutIds");
+    const cart = await Cart.findOne({ userid: userId }).session(session || null).select("+processedCheckoutIds");
     if (!cart || cart.processedCheckoutIds.includes(checkoutId)) return;
     const purchased = new Map((snapshot.cartItems || []).map((item) => [String(item.lineId), item]));
     const legacy = new Map((snapshot.product || []).map((item) => [String(item.productid), {
@@ -102,7 +102,7 @@ async function removePurchasedItems(userId, checkoutId, snapshot) {
     }
     cart.processedCheckoutIds.push(checkoutId);
     try {
-      await cart.save();
+      await cart.save({ session });
       return;
     } catch (error) {
       if (error.name !== "VersionError") throw error;

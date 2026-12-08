@@ -37,7 +37,7 @@ function rankShades(options, target, settings) {
     .map(({ deltaE, shadeDepth, ...shade }) => ({ ...shade, deltaE: deltaE === null ? null : Number(deltaE.toFixed(2)) }));
 }
 
-async function previewLookShades(recipe, monk, undertone, settings, { allowedProducts, preferences = {} } = {}) {
+async function previewLookShades(recipe, monk, undertone, settings, { allowedProducts, preferences = {}, referenceLab } = {}) {
   const reference = monkSwatches[monk - 1];
   const pinnedIds = recipe.steps.map(({ productId }) => productId).filter(Boolean);
   const automaticRoles = new Set(recipe.steps.filter(({ productId, role, colorRule }) =>
@@ -68,6 +68,7 @@ async function previewLookShades(recipe, monk, undertone, settings, { allowedPro
     if (preferences.ownedRoles?.includes(chosenRole)) return { _id, title, role: chosenRole, product: null, status: "owned", shades: [], required };
     if (id && (!name || (allowedProducts && !allowedProducts.has(id)))) return { _id, title, role: chosenRole, product: null, status: "unavailable", shades: [], required };
     if (mode === "manual") return { _id, title, role: chosenRole, product: name, status: id ? "manual" : "tutorial", shades: [], required };
+    if (!reference) return { _id, title, role: chosenRole, product: name, status: "tone-required", shades: [], required };
     const source = id ? [id] : candidatesByRole.get(chosenRole) || [];
     const candidates = source.flatMap((sourceId) => {
       const tag = tagByProduct.get(sourceId);
@@ -78,7 +79,7 @@ async function previewLookShades(recipe, monk, undertone, settings, { allowedPro
         .map((variant) => ({ ...variant, productId: sourceId, productName: productNames.get(sourceId) }));
     });
     const depth = mode === "relative" ? Math.max(1, Math.min(10, monk + (colorRule.offset || 0))) : monk;
-    const target = { lab: hexToLab(monkSwatches[depth - 1]), depth, undertone, finish: finish || preferences.finish, family: mode === "family" ? colorRule.family : "" };
+    const target = { lab: mode === "skin" && referenceLab ? referenceLab : hexToLab(monkSwatches[depth - 1]), depth, undertone, finish: finish || preferences.finish, family: mode === "family" ? colorRule.family : "" };
     const shades = rankShades(candidates, target, { ...settings, blockCoolOnWarm: base && settings.blockCoolOnWarm });
     return { _id, title, role: chosenRole, product: name, status: shades.length ? "matched" : "no-close-shade", shades, required };
   });

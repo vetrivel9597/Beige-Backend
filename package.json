@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@ffprobe-installer/ffprobe": "^2.1.2",
+    "@redis/client": "^6.4.0",
     "bcryptjs": "^3.0.3",
     "bootstrap": "^5.3.3",
     "bwip-js": "^4.5.1",

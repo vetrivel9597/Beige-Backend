@@ -11,6 +11,7 @@ function summarizeResult(mode, result) {
       topConcerns: concerns.map(({ key }) => key).filter(Boolean).slice(0, 3),
       averageConfidence: scores.length ? Math.round(1000 * scores.reduce((sum, value) => sum + value, 0) / scores.length) / 1000 : null,
       skinType: result?.skinAnalysis?.skinTypeKey || null,
+      monk: result?.skinAnalysis?.tone?.monk ?? null,
     };
   }
   const monk = Number(result?.monk);

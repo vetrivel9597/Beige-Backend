@@ -13,13 +13,15 @@ exports.sidebarModules = async (req, res) => {
     }
 
     let modules = [];
+    let effectivePermissions = admin.permissions || [];
 
     if (admin.role === "SUPER_ADMIN") {
       modules = MODULES;
     } else {
-      const permissions = Array.isArray(admin.permissions)
-        ? admin.permissions
-        : [];
+      if (admin.roleName === "DERMATOLOGIST") {
+        effectivePermissions = [{ module: "AI_DERM_AUDIT", view: true, edit: true }];
+      }
+      const permissions = effectivePermissions;
 
       modules = permissions
         .filter((permission) => {
@@ -44,8 +46,9 @@ exports.sidebarModules = async (req, res) => {
       message: "Sidebar modules fetched successfully",
       data: {
         role: admin.role,
+        roleName: admin.roleName,
         modules,
-        permissions: admin.permissions || [],
+        permissions: effectivePermissions,
       }
     });
 

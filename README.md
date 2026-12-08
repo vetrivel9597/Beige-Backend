@@ -21,3 +21,13 @@ New and existing staff set up a time-based authenticator on their next sign-in. 
 ## Google sign-in
 
 Set `GOOGLE_CLIENT_ID` on the backend to enable Google's sign-in button on the storefront. Authorize the storefront's origin in the Google web client configuration. The backend verifies the credential and consumes a short-lived sign-in challenge before creating a Beige session.
+
+Opted-in AI scan photos require `AI_PORTRAIT_KEY`, a private 32-byte encryption key encoded as 64 hexadecimal characters. Keep the same key across application instances. Without it the storefront does not offer photo retention. Photo expiry is enforced when a photo is opened, and the scheduled job removes expired encrypted photos from stored scans.
+
+Set `AI_CONFIG_REDIS_URL` to cache public AI concerns, questions and published look data across backend instances. Use a distinct `AI_CONFIG_CACHE_PREFIX` for each storefront that shares the same Redis database. Admin edits invalidate cached lists. Module availability and retention settings are read directly from MongoDB.
+
+Set `ANTHROPIC_API_KEY` and `CLAUDE_ADVISOR_MODEL` to enable the optional text advisor. It receives cosmetic concern scores and the eligible optional question bank. The request excludes face media and customer answers. The Admin Panel can test model access. The existing monthly limits apply to advisor requests as well as vision requests.
+
+Store-credit refunds and checkout use MongoDB replica-set transactions. Customers can choose store credit when their balance covers the full checkout total. A cancellation or return to origin restores a store-credit payment to the same account.
+
+The order detail pane can request a Shiprocket AWB for a packed, paid order. Configure the API user and pickup location in Shipping Settings and supply the real parcel dimensions, weight and delivery address when requesting an AWB. Courier tracking events use `POST /api/v1/webhooks/courier` with the configured `COURIER_WEBHOOK_TOKEN` as the `x-api-key` header.

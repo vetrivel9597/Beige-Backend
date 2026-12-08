@@ -27,6 +27,9 @@ const Delivery = require("../models/Delivery")
 const Return = require("../models/ReturnModel");
 const Coupon = require("../models/Coupon");
 const CouponUsage = require("../models/CouponUsage");
+const { returnValues } = require("../services/returnValues");
+const { changeStoreCredit } = require("../services/storeCredit");
+const { deliveryPincode } = require("../services/checkoutShipping");
 const { getCheckoutQuote } = require("../services/checkoutQuote");
 
 const RETURN_WINDOW_DAYS = 7;
@@ -454,10 +457,136 @@ exports.verify = async (req, res) => {
 
 
 
+async function writePaidOrder({ existingPayment, checkoutData, payment, requireStock }, session) {
+  const { orderId, invoiceId } = existingPayment;
+  const { id: paymentId, signature = "" } = payment;
+  const existing = await Orders.findOne({ orderId }).session(session || null);
+  if (existing) return { order: existing, created: false };
+
+  const allocations = session ? await planOrderStock(checkoutData.product, session) : undefined;
+  if (allocations) await applyOrderStock(allocations, orderId, session);
+  const needsReview = allocations === null;
+  if (needsReview && requireStock) {
+    throw Object.assign(new Error("Some items are no longer in stock. Refresh your bag."), { status: 409 });
+  }
+  const recordedStatus = needsReview ? "PENDING" : "CONFIRMED";
+  const [order] = await Orders.create([{
+    userid: existingPayment.userId,
+    orderId,
+    invoiceId,
+    paymentDetailId: existingPayment._id,
+    product: checkoutData.product,
+    delivery_Address: checkoutData.delivery_Address,
+    productStatus: needsReview ? "Pending" : "Confirmed",
+    orderStatus: recordedStatus,
+    stockStatus: session ? (needsReview ? "REVIEW" : "ALLOCATED") : undefined,
+    stockAllocations: recordAllocations(allocations),
+    paymentStatus: "PAID",
+    paymentMethod: payment.method || "RAZORPAY",
+    shippingCharge: Number(checkoutData.shippingCharge) || 0,
+    gstPercentage: Number(checkoutData.gstPercentage) || 0,
+    totalDiscount: Number(checkoutData.totalDiscount) || 0,
+    amount: Number(existingPayment.amount),
+    barcode: `BC-${orderId}`,
+    couponDiscount: Number(checkoutData.couponDiscount) || 0,
+    couponDiscountAmount: Number(checkoutData.couponDiscountAmount) || 0,
+    promoCode: checkoutData.promoCode || "",
+    orderdate: new Date(),
+    deliveryStatus: needsReview ? "Pending stock review" : "Processing",
+    source: "WEBSITE",
+    purchaseSource: checkoutData.purchaseSource || "DIRECT",
+    subtotal: Number(checkoutData.subtotal) || 0,
+    taxAmount: Number(checkoutData.taxAmount) || 0,
+    statusHistory: [{
+      status: recordedStatus,
+      comment: needsReview ? "Payment received. Review stock before fulfillment." : "Payment verified and order placed successfully",
+      changedBy: existingPayment.userId,
+      changedAt: new Date(),
+    }],
+  }], session ? { session } : {});
+
+  const paid = {
+    paymentId, signature,
+    status: "SUCCESS", invoice: invoiceId, barcode: order.barcode,
+    ...(requireStock ? { paymentStatus: "PAID", paidAt: new Date() } : {}),
+  };
+  await PaymentDetail.updateOne({ _id: existingPayment._id }, { $set: paid }, session ? { session } : {});
+  Object.assign(existingPayment, paid);
+  const delivery = await Delivery.findOneAndUpdate(
+    { orderId },
+    { $setOnInsert: {
+      userid: existingPayment.userId,
+      deliveryStatus: "Ordered",
+      statusHistory: [{
+        deliveryStatus: "Ordered",
+        message: needsReview ? "Payment received; waiting for stock review." : "Your order has been placed successfully",
+      }],
+    } },
+    { upsert: true, new: true, ...(session && { session }) }
+  );
+  return { order, delivery, created: true };
+}
+
+async function payWithStoreCredit({ userId, orderId, invoiceId, checkoutSnapshot, cartId, cartVersion, amountInPaise }) {
+  return mongoose.connection.transaction(async (session) => {
+    const existing = await Orders.findOne({ userid: userId, orderId }).session(session);
+    if (existing) return { order: existing, created: false };
+
+    const cartUnchanged = await Cart.exists({ _id: cartId, userid: userId, __v: cartVersion }).session(session);
+    if (!cartUnchanged) {
+      throw Object.assign(new Error("Your bag changed. Refresh it before paying with store credit."), { status: 409 });
+    }
+    const [payment] = await PaymentDetail.create([{
+      userId, orderId, invoiceId, amount: amountInPaise / 100, currency: "INR",
+      paymentMethod: "STORE_CREDIT", gateway: "STORE_CREDIT", status: "PENDING",
+      responseData: { checkout: checkoutSnapshot },
+    }], { session });
+
+    const result = await writePaidOrder({
+      existingPayment: payment, checkoutData: checkoutSnapshot,
+      payment: { id: orderId, method: "STORE_CREDIT" }, requireStock: true,
+    }, session);
+    await changeStoreCredit({
+      key: `purchase:${orderId}`, userId, orderId: result.order._id,
+      amountPaise: -amountInPaise, type: "PURCHASE",
+    }, session);
+
+    if (checkoutSnapshot.couponId) {
+      const countQuery = { couponId: checkoutSnapshot.couponId, userId };
+      const coupon = await Coupon.findOneAndUpdate({
+        _id: checkoutSnapshot.couponId, updatedAt: checkoutSnapshot.couponUpdatedAt,
+        isActive: true, validFrom: { $lte: new Date() }, validTo: { $gte: new Date() },
+        $expr: { $or: [{ $eq: [{ $ifNull: ["$totalUsageLimit", 0] }, 0] }, { $lt: ["$usedCount", "$totalUsageLimit"] }] },
+      }, { $inc: { usedCount: 1 } }, { session });
+      if (!coupon || (coupon.perCustomerLimit && await CouponUsage.countDocuments(countQuery).session(session) >= coupon.perCustomerLimit)) {
+        throw Object.assign(new Error("The coupon changed or reached its usage limit. Refresh your bag."), { status: 409 });
+      }
+      await CouponUsage.create([{
+        couponId: checkoutSnapshot.couponId, userId, orderId: result.order._id,
+        orderNumber: invoiceId, discountAmount: checkoutSnapshot.couponDiscountAmount,
+      }], { session });
+    }
+    await removePurchasedItems(userId, orderId, checkoutSnapshot, session);
+    return result;
+  });
+}
+
 exports.createOrder = async (req, res) => {
+  const userId = res.locals.user_id;
+  let creditOrderId;
   try {
-    const userId = res.locals.user_id;
     const body = req.body?.data || req.body || {};
+    const storeCredit = body.paymentMethod === "STORE_CREDIT";
+    if (storeCredit && (typeof body.checkoutId !== "string" || !/^[a-f0-9-]{36}$/i.test(body.checkoutId))) {
+      return res.status(400).json({ status: false, message: "A checkout reference is required for store credit." });
+    }
+    creditOrderId = storeCredit
+      ? "credit_" + crypto.createHash("sha256").update(`${userId}:${body.checkoutId}`).digest("hex").slice(0, 32)
+      : null;
+    if (creditOrderId) {
+      const existing = await Orders.findOne({ userid: userId, orderId: creditOrderId }).lean();
+      if (existing) return res.json({ success: true, message: "Order already placed.", data: { paidWithStoreCredit: true, order: existing } });
+    }
     const user = await User.findById(userId).select("username email mobile");
     if (!user) return res.status(404).json({ status: false, message: "User not found." });
 
@@ -467,6 +596,9 @@ exports.createOrder = async (req, res) => {
       mobile: String(suppliedAddress.mobile || user.mobile || "").trim(),
       email: user.email,
       address: String(suppliedAddress.address || "").trim(),
+      pincode: deliveryPincode(suppliedAddress),
+      city: String(suppliedAddress.city || "").trim().slice(0, 120),
+      state: String(suppliedAddress.state || "").trim().slice(0, 120),
     };
     if (!deliveryAddress.name || !deliveryAddress.mobile || !deliveryAddress.address) {
       return res.status(400).json({
@@ -476,11 +608,11 @@ exports.createOrder = async (req, res) => {
     }
 
     // Server decides every price (offers + coupon + shipping)
-    const quote = await getCheckoutQuote(userId);
+    const quote = await getCheckoutQuote(userId, undefined, { pincode: deliveryAddress.pincode, requireServiceable: true });
     const orderAmount = quote.totalAmount;
     const amountInPaise = Math.round(orderAmount * 100);
 
-    if (amountInPaise < 100) {
+    if (!Number.isSafeInteger(amountInPaise) || amountInPaise < (storeCredit ? 1 : 100)) {
       return res.status(400).json({ status: false, message: "Order amount is too low to process." });
     }
 
@@ -526,11 +658,23 @@ exports.createOrder = async (req, res) => {
       couponDiscountAmount: quote.discountAmount,
       promoCode: quote.promoCode,
       couponId: quote.coupon?._id || null,
+      couponUpdatedAt: quote.coupon?.updatedAt,
       couponType: quote.coupon?.type || quote.couponDiscountType,
       totalAmount: quote.totalAmount,
     };
 
     const invoiceId = `INV-${Date.now()}-${crypto.randomBytes(6).toString("hex")}`;
+
+    if (creditOrderId) {
+      const { order, created } = await payWithStoreCredit({
+        userId, invoiceId, orderId: creditOrderId, checkoutSnapshot, amountInPaise,
+        cartId: quote.cart._id, cartVersion: quote.cart.__v,
+      });
+      if (created) notifyOrder("ORDER_CONFIRMED", order).catch(() => {});
+      return res.status(created ? 201 : 200).json({
+        success: true, message: "Order paid with store credit.", data: { paidWithStoreCredit: true, order },
+      });
+    }
 
     const razorpayOrder = await razorpay.orders.create({
       amount: amountInPaise,
@@ -573,7 +717,11 @@ exports.createOrder = async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("Create Order Error:", error);
+    if (creditOrderId && [400, 409, 11000].includes(error.status || error.code)) {
+      const existing = await Orders.findOne({ userid: userId, orderId: creditOrderId }).lean().catch(() => null);
+      if (existing) return res.json({ success: true, message: "Order already placed.", data: { paidWithStoreCredit: true, order: existing } });
+    }
+    if (!error.status) console.error("Create Order Error:", error);
     return res.status(error.status || 500).json({
       status: false,
       message: error.message || "Unable to create payment order",
@@ -840,69 +988,9 @@ exports.verifyPayment = async (req, res) => {
 
 		const invoiceId = existingPayment.invoiceId;
 
-    const writeOrder = async (session) => {
-      const existing = await Orders.findOne({ orderId: razorpay_order_id }).session(session || null);
-      if (existing) return { order: existing, created: false };
-
-      const allocations = session ? await planOrderStock(checkoutData.product, session) : undefined;
-      if (allocations) await applyOrderStock(allocations, razorpay_order_id, session);
-      const needsReview = allocations === null;
-      const recordedStatus = needsReview ? "PENDING" : "CONFIRMED";
-      const [order] = await Orders.create([{
-        userid: existingPayment.userId,
-        orderId: razorpay_order_id,
-        invoiceId,
-        paymentDetailId: existingPayment._id,
-        product: checkoutData.product,
-        delivery_Address: checkoutData.delivery_Address,
-        productStatus: needsReview ? "Pending" : "Confirmed",
-        orderStatus: recordedStatus,
-        stockStatus: session ? (needsReview ? "REVIEW" : "ALLOCATED") : undefined,
-        stockAllocations: recordAllocations(allocations),
-        paymentStatus: "PAID",
-        paymentMethod: payment.method || "RAZORPAY",
-        shippingCharge: Number(checkoutData.shippingCharge) || 0,
-        gstPercentage: Number(checkoutData.gstPercentage) || 0,
-        totalDiscount: Number(checkoutData.totalDiscount) || 0,
-        amount: Number(existingPayment.amount),
-        barcode: `BC-${razorpay_order_id}`,
-        couponDiscount: Number(checkoutData.couponDiscount) || 0,
-        couponDiscountAmount: Number(checkoutData.couponDiscountAmount) || 0,
-        promoCode: checkoutData.promoCode || "",
-        orderdate: new Date(),
-        deliveryStatus: needsReview ? "Pending stock review" : "Processing",
-        source: "WEBSITE",
-        purchaseSource: checkoutData.purchaseSource || "DIRECT",
-        subtotal: Number(checkoutData.subtotal) || 0,
-        taxAmount: Number(checkoutData.taxAmount) || 0,
-        statusHistory: [{
-          status: recordedStatus,
-          comment: needsReview ? "Payment received. Review stock before fulfillment." : "Payment verified and order placed successfully",
-          changedBy: existingPayment.userId,
-          changedAt: new Date(),
-        }],
-      }], session ? { session } : {});
-
-      const paid = {
-        paymentId: razorpay_payment_id, signature: razorpay_signature,
-        status: "SUCCESS", invoice: invoiceId, barcode: order.barcode,
-      };
-      await PaymentDetail.updateOne({ _id: existingPayment._id }, { $set: paid }, session ? { session } : {});
-      Object.assign(existingPayment, paid);
-      const delivery = await Delivery.findOneAndUpdate(
-        { orderId: razorpay_order_id },
-        { $setOnInsert: {
-          userid: existingPayment.userId,
-          deliveryStatus: "Ordered",
-          statusHistory: [{
-            deliveryStatus: "Ordered",
-            message: needsReview ? "Payment received; waiting for stock review." : "Your order has been placed successfully",
-          }],
-        } },
-        { upsert: true, new: true, ...(session && { session }) }
-      );
-      return { order, delivery, created: true };
-    };
+    const writeOrder = (session) => writePaidOrder({
+      existingPayment, checkoutData, payment: { id: razorpay_payment_id, signature: razorpay_signature, method: payment.method },
+    }, session);
 
     let result;
     if (checkoutData.allocateStock) {
@@ -1406,6 +1494,7 @@ exports.returnOrders = async (req, res) => {
       }
 
       const orderLines = order.product.flatMap((product) => product.productdetails.map((detail) => ({ product, detail })));
+      const values = returnValues(order, orderLines);
       const returnItems = items.map((item) => {
         const quantity = Number(item?.quantity);
         if (!Number.isSafeInteger(quantity) || quantity < 1) throw returnError(400, "Enter a valid return quantity.");
@@ -1417,18 +1506,21 @@ exports.returnOrders = async (req, res) => {
         if (matches.length !== 1) throw returnError(400, "Select a specific item from this order.");
         const [{ product, detail }] = matches;
         const key = lineKey(product.productid, detail.size, detail.shade, product.variantId);
-        const remaining = detail.quantity - (reserved.get(key) || 0);
+        const previouslyReturned = reserved.get(key) || 0;
+        const remaining = detail.quantity - previouslyReturned;
         if (quantity > remaining) {
           throw returnError(400, remaining > 0
             ? `Only ${remaining} of ${product.productname} can still be returned.`
             : `${product.productname} has already been requested for return.`);
         }
-        reserved.set(key, (reserved.get(key) || 0) + quantity);
-        const unitPrice = Number(detail.price || 0);
+        reserved.set(key, previouslyReturned + quantity);
+        const linePaise = values[orderLines.indexOf(matches[0])];
+        const refundPaise = Math.floor(linePaise * (previouslyReturned + quantity) / detail.quantity) -
+          Math.floor(linePaise * previouslyReturned / detail.quantity);
         return {
           productId: product.productid, productName: product.productname, variantId: product.variantId || null,
           size: detail.size || "", shade: detail.shade || "", quantity,
-          unitPrice, returnAmount: Math.round(unitPrice * quantity * 100) / 100,
+          unitPrice: Math.round(refundPaise / quantity) / 100, returnAmount: refundPaise / 100,
           isOpened: unopened !== true,
         };
       });

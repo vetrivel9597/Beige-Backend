@@ -9,6 +9,8 @@ const Variant = require("../models/ProductVariant");
 const Inventory = require("../models/Inventory");
 const StockAdjustment = require("../models/StockAdjustment");
 const Settings = require("../models/Settings");
+const { pendingShipmentMs } = require("./shiprocket");
+const { changeStoreCredit } = require("./storeCredit");
 const { notifyOrder } = require("./customerNotify");
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -60,6 +62,32 @@ async function cancellationPolicy() {
 
 // Refunds a cancelled, paid, online order once. Safe to call again after a failure.
 async function refundCancelledOrder(orderId, razorpay) {
+  const creditOrder = await Order.exists({ _id: orderId, paymentMethod: "STORE_CREDIT" });
+  if (creditOrder) {
+    const result = await mongoose.connection.transaction(async (session) => {
+      const order = await Order.findOne({
+        _id: orderId, orderStatus: { $in: ["CANCELLED", "RTO"] }, paymentStatus: "PAID",
+      }).session(session);
+      if (!order) return null;
+      const amountPaise = Math.round(order.amount * 100);
+      await changeStoreCredit({
+        key: `cancel:${order.orderId}`, userId: order.userid, orderId: order._id,
+        amountPaise, type: "ORDER_REFUND",
+      }, session);
+      const refundDate = new Date();
+      order.refundAmount = amountPaise / 100;
+      order.refundStatus = "SUCCESS";
+      order.refundDate = refundDate;
+      order.paymentStatus = "REFUNDED";
+      await order.save({ session });
+      await PaymentDetail.updateOne({ _id: order.paymentDetailId }, { $set: {
+        paymentStatus: "REFUNDED", refundAmount: order.refundAmount, refundDate,
+      } }, { session });
+      return order;
+    });
+    if (result) notifyOrder("REFUND_ISSUED", result).catch(() => {});
+    return result ? { status: "SUCCESS", amount: result.refundAmount } : null;
+  }
   const order = await Order.findOneAndUpdate(
     { _id: orderId, orderStatus: { $in: ["CANCELLED", "RTO"] }, paymentStatus: "PAID", refundStatus: { $in: [null, "FAILED"] } },
     { $set: { refundStatus: "PROCESSING", refundError: "" } }, { new: true });
@@ -136,6 +164,9 @@ async function cancelOrder({ orderId, reason, actor, customerId, razorpay }) {
     await session.withTransaction(async () => {
       order = await Order.findOne({ _id: orderId, ...(byCustomer ? { userid: customerId } : {}) }).session(session);
       if (!order) throw fail(404, "Order not found");
+      if (order.shiprocketShipmentId || (order.shiprocketClaimedAt && Date.now() - order.shiprocketClaimedAt.getTime() < pendingShipmentMs)) {
+        throw fail(409, "This order is registered with Shiprocket. Reconcile the shipment before cancelling.");
+      }
       const allowed = byCustomer ? customerCancellable : adminCancellable;
       if (!allowed.includes(order.orderStatus)) {
         throw fail(400, byCustomer ? "This order can no longer be cancelled online." : "Shipped, delivered or cancelled orders cannot be cancelled.");

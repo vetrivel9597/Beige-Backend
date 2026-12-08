@@ -1,3 +1,4 @@
+const { createShiprocketShipment, pendingShipmentMs } = require("../../services/shiprocket");
 const { planOrderStock, applyOrderStock, recordAllocations } = require("../../services/orderStock");
 const mongoose = require("mongoose");
 const { cancelOrder: cancelOrderService, refundCancelledOrder, markReturnedToOrigin } = require("../../services/orderCancellation");
@@ -846,6 +847,13 @@ exports.packOrder = async (req, res) => {
 
 exports.createShipment = async (req, res) => {
   try {
+    if (!isValidId(req.params.id)) return sendError(res, 400, "Invalid order ID");
+    if (req.body?.mode === "shiprocket") {
+      const order = await createShiprocketShipment(req.params.id, req.body, getAdminId(req));
+      notifyOrder("SHIPPED", order).catch(() => {});
+      return res.json({ status: true, message: "Shiprocket assigned the tracking number.",
+        data: { order: await getOrderById(order._id) } });
+    }
     const {
       courierName,
       trackingNumber,
@@ -869,6 +877,10 @@ exports.createShipment = async (req, res) => {
 
     if (!order) {
       return sendError(res, 404, "Order not found");
+    }
+
+    if (order.shiprocketClaimedAt && Date.now() - order.shiprocketClaimedAt.getTime() < pendingShipmentMs) {
+      return sendError(res, 409, "Shiprocket is processing this shipment.");
     }
 
     // An existing shipment may still be corrected while the order is in transit.
@@ -933,6 +945,7 @@ exports.createShipment = async (req, res) => {
       },
     });
   } catch (error) {
+    if (error.status) return sendError(res, error.status, error.message);
     console.error("Create shipment error:", error);
 
     return sendError(res, 500, "Failed to create shipment");

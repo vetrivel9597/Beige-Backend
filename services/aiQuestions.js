@@ -151,7 +151,7 @@ function validateBank(module, maximum, input, references) {
 
 function getApplicableQuestions(bank, values, category, observations) {
   const available = bank.questions.filter((question) => question.active &&
-    (!question.categories.length || question.categories.includes(category)));
+    (!question.categories?.length || question.categories.includes(category)));
   const scoreQuestions = available.filter(isScoreQuestion);
   const requiredBefore = available.filter((question) => question.required && !isScoreQuestion(question)).length;
   const reserved = Math.min(scoreQuestions.length, Math.max(0, bank.maximum - requiredBefore));

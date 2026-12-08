@@ -5,7 +5,9 @@ const { getSettings } = require("../../services/aiAvailability");
 const { currentMonth, validateUsageSettings } = require("../../services/aiUsageSettings");
 const { getAssessmentConversions } = require("../../services/aiAttribution");
 const { createAuditLog } = require("../../services/auditLogService");
+const { enabled: portraitsEnabled } = require("../../services/aiPortraits");
 const Orders = require("../../models/Orders");
+const { getAdvisor, testAdvisor } = require("../../services/claudeAdvisor");
 const { funnelTotals } = require("../../services/aiFunnel");
 
 // LOG-21: revenue from paid orders, counting only the share of each line attributed to an AI scan.
@@ -33,7 +35,7 @@ exports.getSettings = async (req, res, next) => {
     const [{ usage, revision }, totals] = await Promise.all([getSettings(), AIUsageMonth.findById(month).lean()]);
     res.set("Cache-Control", "no-store");
     return res.json({ status: true, usage, revision, month, totals: totals || {},
-      provider: { name: "Ollama", model: process.env.OLLAMA_MODEL || "qwen3-vl:2b-instruct" } });
+      advisor: getAdvisor(), provider: { name: "Ollama", model: process.env.OLLAMA_MODEL || "qwen3-vl:2b-instruct" } });
   } catch (error) { return next(error); }
 };
 
@@ -64,6 +66,12 @@ exports.updateSettings = async (req, res, next) => {
 };
 
 exports.testModel = async (req, res) => {
+  if (req.body?.provider === "claude") {
+    try {
+      if (await testAdvisor()) return res.json({ status: true, message: "Claude responded and the configured model is available." });
+    } catch { /* The provider is currently unreachable. */ }
+    return res.status(503).json({ status: false, message: "Claude credentials or the configured model are unavailable." });
+  }
   try {
     const base = (process.env.OLLAMA_URL || "http://localhost:11434").replace(/\/+$/, "");
     const model = process.env.OLLAMA_MODEL || "qwen3-vl:2b-instruct";
@@ -159,26 +167,35 @@ exports.getRetention = async (req, res, next) => {
   try {
     const { retention, revision } = await getSettings();
     res.set("Cache-Control", "no-store");
-    return res.json({ status: true, retention, revision, imagesStored: false });
+    return res.json({ status: true, retention, revision, imagesStored: portraitsEnabled() });
   } catch (error) { return next(error); }
 };
 
 exports.updateRetention = async (req, res, next) => {
   const conflict = () => res.status(409).json({ status: false, message: "AI settings changed. Reload and try again." });
   try {
-    const { scanMonths, revision } = req.body || {};
+    const { scanMonths, photoDays, revision } = req.body || {};
     if (!Number.isSafeInteger(scanMonths) || scanMonths < 1 || scanMonths > 120 || !Number.isSafeInteger(revision) || revision < 0) {
       return res.status(400).json({ status: false, message: "Keep scans for 1 to 120 months." });
     }
     const before = await getSettings();
     if (before.revision !== revision) return conflict();
-    const retention = { scanMonths };
+    if (photoDays !== undefined && (!Number.isSafeInteger(photoDays) || photoDays < 1 || photoDays > 365)) {
+      return res.status(400).json({ status: false, message: "Keep opted-in photos for 1 to 365 days." });
+    }
+    const retention = { scanMonths, photoDays: photoDays ?? before.retention.photoDays };
     const saved = revision === 0 ? await AIStudioSettings.create({ retention })
       : await AIStudioSettings.findOneAndUpdate({ _id: "storefront", revision }, { $set: { retention }, $inc: { revision: 1 } });
     if (!saved) return conflict();
     const keepUntil = { $dateAdd: { startDate: "$createdAt", unit: "month", amount: scanMonths } };
     await Promise.all([
-      AIAnalysis.updateMany({ customerOptedIn: true }, [{ $set: { expiresAt: keepUntil } }]),
+      AIAnalysis.updateMany({ customerOptedIn: true }, [{ $set: { expiresAt: keepUntil,
+        photoExpiresAt: { $cond: [
+          { $gt: ["$photoExpiresAt", new Date()] },
+          { $min: ["$photoExpiresAt", keepUntil, { $dateAdd: { startDate: "$createdAt", unit: "day", amount: retention.photoDays } }] },
+          { $ifNull: ["$photoExpiresAt", "$$REMOVE"] },
+        ] },
+      } }]),
       AIAnalysis.updateMany({ customerOptedIn: { $ne: true } }, [{ $set: { expiresAt: { $min: [keepUntil,
         { $dateAdd: { startDate: "$createdAt", unit: "day", amount: 90 } }] } } }]),
     ]);

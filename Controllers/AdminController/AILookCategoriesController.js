@@ -1,3 +1,4 @@
+const { invalidatePublicConfig } = require("../../services/aiConfigCache");
 const Categories = require("../../models/AILookCategories");
 const LookRecipe = require("../../models/LookRecipe");
 const { getLookCategories, parseImageUrl, everydayCategory, celebrityCategory } = require("../../services/aiLookCategories");
@@ -45,6 +46,7 @@ exports.update = async (req, res, next) => {
     const saved = revision === 0 ? await Categories.create(values)
       : await Categories.findOneAndUpdate({ _id: "look", revision }, { $set: values }, { runValidators: true });
     if (!saved) return conflict();
+    await invalidatePublicConfig();
     const audit = await createAuditLog({
       req, action: "UPDATE", module: "LOOK_AI", targetId: "look-categories",
       description: "Changed LookAI categories", before: before.categories, after: categories,

@@ -48,6 +48,8 @@ const UserSchema = new mongoose.Schema({
         index: true
     },
 
+    storeCreditPaise: { type: Number, default: 0, min: 0, select: false },
+
     tags: {
         type: [String],
         enum: ["VIP", "WHOLESALE"],

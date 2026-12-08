@@ -262,6 +262,10 @@ const OrderSchema = new Schema(
       default: null,
     },
 
+    shiprocketOrderId: Number,
+    shiprocketShipmentId: Number,
+    shiprocketClaim: { type: String, select: false },
+    shiprocketClaimedAt: Date,
     shipment: {
       type: ShipmentSchema,
       default: () => ({}),
@@ -298,6 +302,7 @@ const OrderSchema = new Schema(
     },
 
     refundDate: Date,
+    returnRefundRevision: { type: Number, select: false },
     // Refund of a cancelled paid order (services/orderCancellation.js).
     refundStatus: { type: String, enum: ["PROCESSING", "PENDING", "SUCCESS", "FAILED"] },
     refundError: { type: String, default: "" },
