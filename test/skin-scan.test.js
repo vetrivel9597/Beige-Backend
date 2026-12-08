@@ -11,6 +11,11 @@ const User = require("../models/User");
 const Token = require("../models/authToken");
 const Analysis = require("../models/AIAnalysis");
 const Bank = require("../models/AIQuestionBank");
+const Product = require("../models/Product");
+const ProductAiTags = require("../models/ProductAiTags");
+const Ingredients = require("../models/ProductIngredients");
+const { getQuestionBank, publicQuestionBank, getApplicableQuestions, validateSubmission } = require("../services/aiQuestions");
+const { evaluateSkincareProducts } = require("../services/aiSafety");
 const optionalAuth = require("../Middleware/optionalAuth");
 const userAuth = require("../Middleware/auth");
 const { removeAll } = require("../Controllers/AIAnalysisController");
@@ -87,4 +92,41 @@ test("SkinAI follow-up saves a portrait only with explicit consent and deletes i
 
   assert.equal((await fetch(url + "/history", { method: "DELETE", headers })).status, 200);
   assert.equal(await Analysis.countDocuments({ userId: user._id }), 0);
+});
+
+test("default SkinAI asks for age within the question limit and filters teen products", { skip: !uri }, async (t) => {
+  await mongoose.connect(uri, { dbName: "test_skin_age_" + randomBytes(8).toString("hex") });
+  t.after(async () => {
+    await mongoose.connection.dropDatabase();
+    await mongoose.disconnect();
+  });
+
+  const bank = await getQuestionBank("skin");
+  const displayed = getApplicableQuestions(publicQuestionBank(bank), {});
+  assert.equal(displayed.length, 6);
+  assert.ok(displayed.find(({ key }) => key === "age")?.options.some(({ value }) => value === "Under 18"));
+
+  const products = await Promise.all(["retinoid", "strong peel", "moisturiser"].map(async (tag) => {
+    const product = await Product.create({
+      productname: tag, pagelink: tag.replaceAll(" ", "-"), productType: "SKIN_CARE", productStatus: 1, quantity: 3,
+    });
+    await ProductAiTags.create({ productId: product._id, productType: "SKIN_CARE", includeInAIRecommendations: true,
+      skinTypes: ["normal"], concerns: [{ name: "acne", strength: 1 }], safetyTags: [tag] });
+    await Ingredients.create({ productId: product._id, ingredientList: ["Water"] });
+    return product.id;
+  }));
+
+  const answers = { pregnancy: "No", allergy: "None", sensitivity: "Rarely" };
+  const teen = validateSubmission(bank, { ...answers, age: "Under 18" }, undefined, "skin");
+  const teenResult = await evaluateSkincareProducts(teen.answers, undefined, teen.preferences);
+  assert.deepEqual(teenResult.eligible.map(({ _id }) => String(_id)), [products[2]]);
+  assert.deepEqual(new Set(teenResult.excluded.map(({ productId }) => productId)), new Set(products.slice(0, 2)));
+  assert.ok(teenResult.fired.some(({ ruleId }) => ruleId === "default-teen"));
+
+  for (const age of ["18–24", "Prefer not to say", undefined]) {
+    const submission = validateSubmission(bank, { ...answers, age }, undefined, "skin");
+    const result = await evaluateSkincareProducts(submission.answers, undefined, submission.preferences);
+    assert.equal(result.eligible.length, products.length);
+    assert.ok(!result.fired.some(({ ruleId }) => ruleId === "default-teen"));
+  }
 });

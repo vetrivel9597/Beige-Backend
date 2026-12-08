@@ -38,12 +38,12 @@ const coreSafety = [
 const defaults = {
   skin: [
     ...coreSafety,
+    choice("age", "What is your age range?", ["Under 18", "18–24", "25–34", "35–44", "45 or older", "Prefer not to say"]),
     choice("cleansing", cleansing, skinTypeQuestions[cleansing]),
     choice("midday", midday, skinTypeQuestions[midday]),
     budget(),
     freeText("actives", "Which active ingredients do you already use?"),
     choice("climate", "What is your climate like?", ["Humid", "Dry", "Temperate", "Cold"]),
-    choice("age", "What is your age range?", ["Under 18", "18–24", "25–34", "35–44", "45 or older", "Prefer not to say"]),
   ],
   look: [
     ...coreSafety,
