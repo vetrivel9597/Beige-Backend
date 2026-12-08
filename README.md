@@ -26,7 +26,7 @@ Opted-in AI scan photos require `AI_PORTRAIT_KEY`, a private 32-byte encryption 
 
 Set `AI_CONFIG_REDIS_URL` to cache public AI concerns, questions and published look data across backend instances. Use a distinct `AI_CONFIG_CACHE_PREFIX` for each storefront that shares the same Redis database. Admin edits invalidate cached lists. Module availability and retention settings are read directly from MongoDB.
 
-Set `ANTHROPIC_API_KEY` and `CLAUDE_ADVISOR_MODEL` to enable the optional text advisor. It receives cosmetic concern scores and the eligible optional question bank. The request excludes face media and customer answers. The Admin Panel can test model access. The existing monthly limits apply to advisor requests as well as vision requests.
+The SkinAI text advisor uses Ollama by default. `OLLAMA_ADVISOR_MODEL` defaults to the configured vision model (`qwen3-vl:2b-instruct` if `OLLAMA_MODEL` is unset). Set `OLLAMA_ADVISOR_MODEL` to an installed model on the server at `OLLAMA_URL`, or set it to an empty value to disable the local advisor. When both `ANTHROPIC_API_KEY` and `CLAUDE_ADVISOR_MODEL` are set, the backend selects Claude. The advisor receives cosmetic concern scores and eligible optional questions. The request excludes face media and customer answers. Use **Test advisor connection** under **AI usage and metrics** to check model access. Monthly limits apply to both advisor and vision requests.
 
 Store-credit refunds and checkout use MongoDB replica-set transactions. Customers can choose store credit when their balance covers the full checkout total. A cancellation or return to origin restores a store-credit payment to the same account.
 
