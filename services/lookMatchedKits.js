@@ -4,6 +4,9 @@ const { getSettings } = require("./aiAvailability");
 const { normalize } = require("./lookRecipeOptions");
 const { previewLookShades } = require("./lookShadeMatching");
 const { loadKitCatalog, resolveLookSteps } = require("./lookKitCatalog");
+const { loadCatalogVariants } = require("./catalogVariants");
+const { shadeRevision } = require("./shadeLibrary");
+const Product = require("../models/Product");
 
 const audience = "look-matched-kit";
 const asError = (status, message) => Object.assign(new Error(message), { status });
@@ -36,14 +39,19 @@ async function matchLookKit(recipe, { monk, undertone, lab, estimated }, answers
     if (preferred) {
       selections.set(preferred.productId, preferred.id);
       return { ...step, chosen: { productId: preferred.productId, productName: preferred.productName,
-        variantId: preferred.id, label: preferred.label, hex: preferred.hex, deltaE: preferred.deltaE } };
+        variantId: preferred.id, label: preferred.label, hex: preferred.hex, deltaE: preferred.deltaE,
+        shadeCode: preferred.shadeCode, swatchUrl: preferred.swatchUrl, shadeRevision: preferred.shadeRevision } };
     }
     const pinnedId = manual?.product && String(manual.product._id);
     if (step.status === "manual" && pinnedId && allowedProducts.has(pinnedId) &&
         (!selections.has(pinnedId) || selections.get(pinnedId) === manual.cartChoice)) {
       selections.set(pinnedId, manual.cartChoice);
+      const variant = catalog.variants.get(pinnedId)?.find(({ id }) => id === manual.cartChoice);
+      const revision = shadeRevision(variant?.shadeProfile);
       return { ...step, chosen: { productId: pinnedId, productName: manual.product.productname,
-        variantId: manual.cartChoice, label: manual.product.variantLabel } };
+        variantId: manual.cartChoice, label: manual.product.variantLabel,
+        ...(revision && { hex: variant.color, shadeCode: variant.shadeCode, swatchUrl: variant.swatchUrl,
+          shadeRevision: revision }) } };
     }
     return { ...step, status: step.status === "manual" ? "unavailable" : step.status };
   });
@@ -65,9 +73,11 @@ async function matchLookKit(recipe, { monk, undertone, lab, estimated }, answers
   for (const id of selections.keys()) if (!kept.has(id)) selections.delete(id);
   const kitAvailable = selections.size > 0 && recommended.every(({ required, chosen, status }) =>
     required === false || chosen || ["tutorial", "owned"].includes(status));
+  const shadeRevisions = recommended.flatMap(({ chosen }) =>
+    chosen?.shadeRevision ? [[chosen.productId, chosen.variantId, chosen.shadeRevision]] : []);
   const token = selections.size ? jwt.sign({
     recipeId: String(recipe._id), updatedAt: recipe.updatedAt?.toISOString() || null,
-    account: account ? String(account) : null, selections: [...selections], kitAvailable, answers,
+    account: account ? String(account) : null, selections: [...selections], shadeRevisions, kitAvailable, answers,
     flags: preferences.flags || [], exclusions: preferences.exclusions || [], budget: preferences.budget,
   }, process.env.JWT_SECRET, { algorithm: "HS256", audience, expiresIn: "15m" }) : null;
   return { result: { monk, undertone, estimated, steps: recommended, kitAvailable, safetyMessages: [...new Set([...list.messages, ...list.warnings])],
@@ -93,6 +103,18 @@ async function getMatchedSelections(recipe, token, customer, productId) {
   const byId = new Map(current.eligible.map((product) => [String(product._id), product]));
   if (ids.some((id) => !allowed.has(id)) || applyListRules(ids.map((id) => byId.get(id)), current).removed.length) {
     throw asError(409, "A matched product is no longer available for this kit.");
+  }
+  if (match.shadeRevisions?.length) {
+    const products = await Product.find({ _id: { $in: match.shadeRevisions.map(([id]) => id) },
+      productType: "BEAUTY", productStatus: 1 }).select("productType variants").lean();
+    const variants = await loadCatalogVariants(products);
+    for (const [id, variantId, revision] of match.shadeRevisions) {
+      if (productId !== undefined && productId !== id) continue;
+      const option = variants.get(id)?.find(({ id }) => id === variantId);
+      if (!option?.stock || shadeRevision(option.shadeProfile) !== revision) {
+        throw asError(409, "A matched shade changed. Preview your shades again.");
+      }
+    }
   }
   return new Map(productId === undefined ? match.selections : match.selections.filter(([id]) => id === productId));
 }

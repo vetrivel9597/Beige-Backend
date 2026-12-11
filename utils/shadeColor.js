@@ -21,4 +21,8 @@ function hexToLab(hex) {
   return { l: Math.min(100, round(116 * y - 16)), a: round(500 * (x - y)), b: round(200 * (y - z)) };
 }
 
-module.exports = { hexToLab };
+function isLab(lab) {
+  return Boolean(lab && [lab.l, lab.a, lab.b].every(Number.isFinite) && lab.l >= 0 && lab.l <= 100);
+}
+
+module.exports = { hexToLab, isLab };

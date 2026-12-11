@@ -1,6 +1,8 @@
 const Variant = require("../models/ProductVariant");
 const Inventory = require("../models/Inventory");
 const Warehouse = require("../models/Warehouse");
+const Product = require("../models/Product");
+const { loadVariantShades } = require("./shadeLibrary");
 
 const stockUnits = (value) => Math.max(0, Math.floor(Number(value) || 0));
 const split = (value) => String(value || "").split(/[,|/]/).map((name) => name.trim()).filter(Boolean);
@@ -16,9 +18,8 @@ function variantRecord(variant) {
     shade: variant.shade || (type === "SHADE" ? variant.variantName || variant.name || "" : ""),
     sku: variant.sku || "",
     price: variant.price,
-    color: variant.shadeProfile?.hex || null,
-    depth: variant.shadeProfile?.depth ?? null,
-    shadeProfile: variant.shadeProfile,
+    color: null,
+    depth: null,
     stock: stockUnits(variant.stock),
   };
 }
@@ -30,10 +31,13 @@ async function loadCatalogVariants(products, { session, now = new Date() } = {})
     .sort({ _id: 1 }).lean();
   const structured = await (session ? structuredQuery.session(session) : structuredQuery);
   const byProduct = new Map();
+  const shadeCandidates = [];
   for (const variant of structured) {
     const id = String(variant.productId);
     if (!byProduct.has(id)) byProduct.set(id, []);
-    byProduct.get(id).push(variantRecord(variant));
+    const record = variantRecord(variant);
+    byProduct.get(id).push(record);
+    if (record.type === "SHADE") shadeCandidates.push({ variant, record, productId: id });
   }
 
   for (const product of products) {
@@ -43,10 +47,38 @@ async function loadCatalogVariants(products, { session, now = new Date() } = {})
     for (const variant of product.variants || []) {
       if (variant.status && variant.status !== "ACTIVE") continue;
       if (variant.sku && seen.has(variant.sku)) continue;
-      records.push(variantRecord(variant));
+      const record = variantRecord(variant);
+      records.push(record);
+      if (record.type === "SHADE") shadeCandidates.push({ variant, record, productId: id });
       if (variant.sku) seen.add(variant.sku);
     }
     byProduct.set(id, records);
+  }
+
+  if (shadeCandidates.length) {
+    const beautyIds = new Set(products.filter(({ productType }) => productType === "BEAUTY").map(({ _id }) => String(_id)));
+    const candidates = new Set(shadeCandidates.map(({ productId }) => productId));
+    const unknown = products.filter(({ _id, productType }) => !productType && candidates.has(String(_id))).map(({ _id }) => _id);
+    if (unknown.length) {
+      const query = Product.find({ _id: { $in: unknown }, productType: "BEAUTY" }).select("_id").lean();
+      for (const { _id } of await (session ? query.session(session) : query)) beautyIds.add(String(_id));
+    }
+    const eligible = shadeCandidates.filter(({ productId }) => beautyIds.has(productId));
+    const profiles = await loadVariantShades(eligible.map(({ variant }) => variant), { session });
+    for (const { record } of eligible) {
+      const profile = profiles.get(record.id);
+      if (!profile) continue;
+      Object.assign(record, {
+        shadeProfile: profile,
+        label: profile.name,
+        shade: profile.name,
+        shadeName: profile.name,
+        shadeCode: profile.code,
+        color: profile.hex || null,
+        swatchUrl: profile.swatchUrl || null,
+        depth: profile.depth ?? null,
+      });
+    }
   }
 
   const variantIds = [...byProduct.values()].flat().map(({ variantId }) => variantId);

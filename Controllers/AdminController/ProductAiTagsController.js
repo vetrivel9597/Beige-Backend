@@ -1,6 +1,7 @@
 const mongoose = require("mongoose");
 const ProductModel = require("../../models/Product");
-const ProductVariant = require("../../models/ProductVariant");
+const { loadCatalogVariants } = require("../../services/catalogVariants");
+const { isMatchingShade } = require("../../services/shadeLibrary");
 const ProductAiTagsModel = require("../../models/ProductAiTags");
 
 const { getSkinTypes } = require("../../services/aiSkinTypes");
@@ -109,10 +110,8 @@ const validatePayload = async (body, product) => {
     }
     if (productType === "BEAUTY") {
       if (!normalizeString(body.beauty?.productRole)) return "Please select a product role";
-      const shade = await ProductVariant.exists({
-        productId: product._id, variantType: "SHADE", "shadeProfile.hex": { $exists: true },
-      });
-      if (!shade) return "Add a swatch in the shade library before including this product in AI recommendations";
+      const variants = (await loadCatalogVariants([product])).get(String(product._id));
+      if (!variants.some(({ shadeProfile }) => isMatchingShade(shadeProfile))) return "Add a swatch in the shade library before including this product in AI recommendations";
     }
   }
 

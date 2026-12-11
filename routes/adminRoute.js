@@ -605,7 +605,11 @@ router.post("/look-recipes", AuthAdmin, CheckAdminPermission("LOOK_AI", "create"
 router.put("/look-recipes/:id", AuthAdmin, CheckAdminPermission("LOOK_AI", "edit"), LookRecipes.save);
 
 router.get("/shades", AuthAdmin, CheckAdminPermission("SHADES", "view"), ShadeController.list);
-router.put("/shades/:id", AuthAdmin, CheckAdminPermission("SHADES", "edit"), ShadeController.update);
+router.post("/shades/measure", AuthAdmin, CheckAdminPermission("SHADES", "view"), ShadeController.upload, ShadeController.measure);
+router.get("/shades/:id", AuthAdmin, CheckAdminPermission("SHADES", "view"), ShadeController.get);
+router.post("/shades", AuthAdmin, CheckAdminPermission("SHADES", "create"), ShadeController.upload, ShadeController.create);
+router.put("/shades/:id", AuthAdmin, CheckAdminPermission("SHADES", "edit"), ShadeController.upload, ShadeController.update);
+router.delete("/shades/:id", AuthAdmin, CheckAdminPermission("SHADES", "delete"), ShadeController.remove);
 
 router.post(
   "/createproduct-ingredients",

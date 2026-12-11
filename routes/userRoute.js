@@ -182,6 +182,7 @@ router.get('/api/product/:category/:pagelink', async (req, res, next) => {
     res.json({ status: true, product });
   } catch (error) { next(error); }
 });
+router.get('/products/:productId/variants', StorefrontShades.productVariants);
 router.get('/products/:productId/reviews', optionalAuth, ReviewController.listProductReviews);
 router.post('/products/:productId/reviews', userauth, ReviewController.createProductReview);
 router.get('/api/auth/me', userauth, Userroute.getCurrentUser);
