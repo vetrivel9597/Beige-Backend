@@ -23,16 +23,21 @@ const ShadeSchema = new mongoose.Schema({
   lab: { type: LabSchema, required: true },
   undertone: { type: String, required: true, enum: ["warm", "cool", "neutral", "olive"] },
   depth: { type: Number, required: true, min: 1, max: 10, validate: Number.isInteger },
-  finish: { type: String, required: true, enum: ["matte", "dewy", "satin", "shimmer"] },
+  finish: { type: String, required: true, enum: ["matte", "dewy", "satin", "shimmer", "natural"] },
   colorFamily: { type: String, default: "", enum: ["", ...families] },
   swatchUrl: { type: String, required: true, trim: true, validate: isSwatchUrl },
+  // Optional for externally supplied URLs and legacy records; set for Cloudinary uploads.
+  swatchPublicId: { type: String, default: "", trim: true },
   // IDs can refer to structured variants or legacy variant subdocuments.
-  variantIds: [mongoose.Schema.Types.ObjectId],
+  variantIds: { type: [mongoose.Schema.Types.ObjectId], default: [] },
   legacy: { type: Boolean, default: false },
   deleted: { type: Boolean, default: false },
 }, { timestamps: true, optimisticConcurrency: true });
 
-ShadeSchema.index({ code: 1 }, { unique: true, sparse: true });
+// Must match the index that already exists in MongoDB: { code: 1 }, unique, NOT sparse,
+// auto name "code_1". `code` is required, so "sparse" adds nothing here.
+ShadeSchema.index({ code: 1 }, { unique: true });
+
 ShadeSchema.index({ variantIds: 1 }, {
   unique: true,
   partialFilterExpression: { "variantIds.0": { $exists: true } },

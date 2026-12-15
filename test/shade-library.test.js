@@ -125,6 +125,7 @@ test("shade CRUD keeps the storefront, purchase options and LookAI in sync", { s
   assert.equal(created.status, 201, created.data.message);
   const { shade } = created.data;
   assert.equal(shade.swatchUrl, "https://images.example.com/uploaded.png");
+  assert.equal(shade.swatchPublicId, "test/swatch");
   assert.deepEqual(shade.lab, lab);
   assert.deepEqual((await request(`/shades/${shade._id}`)).data.shade, shade);
   assert.deepEqual((await request("/shades")).data.shades.map(({ depth }) => depth), [5, 10]);
@@ -160,7 +161,12 @@ test("shade CRUD keeps the storefront, purchase options and LookAI in sync", { s
   assert.equal((await preview()).steps[0].status, "no-close-shade");
   await assert.rejects(getMatchedSelections(recipe, match.token, null), { status: 409 });
   assert.equal((await request(`/shades/${shade._id}`, "DELETE", { version: shade.version })).status, 409);
-  assert.equal((await request(`/shades/${shade._id}`, "DELETE", { version: updated.data.shade.version })).status, 200);
+  assert.equal((await request(`/shades/${shade._id}`, "DELETE", { version: updated.data.shade.version })).status, 409);
+  const unlinked = await request(`/shades/${shade._id}`, "PUT", {
+    ...updated.data.shade, variantIds: [], version: updated.data.shade.version,
+  });
+  assert.equal(unlinked.status, 200, unlinked.data.message);
+  assert.equal((await request(`/shades/${shade._id}`, "DELETE", { version: unlinked.data.shade.version })).status, 200);
   assert.equal((await currentVariant()).label, "Original");
   assert.equal((await currentVariant()).color, null);
   assert.equal((await request(`/shades/${shade._id}`)).status, 404);

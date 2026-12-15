@@ -26,7 +26,8 @@ function handleError(error, res, next) {
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 1, fieldSize: 64 * 1024 },
+  // Photo submissions contain both the image and the JSON `shade` field.
+  limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 2, fieldSize: 64 * 1024 },
 }).single("swatch");
 
 exports.upload = (req, res, next) => upload(req, res, (error) => {
@@ -52,25 +53,73 @@ exports.measure = async (req, res, next) => {
   }
 };
 
+// Always hand publicShade a real array, so a missing variantIds can never crash it.
 function adminShade(shade, variantIds) {
-  return { ...publicShade(shade, variantIds), version: shade.__v ?? null };
+  const ids = Array.isArray(variantIds) ? variantIds : Array.from(shade.variantIds || []);
+  return { ...publicShade(shade, ids), swatchPublicId: shade.swatchPublicId || "", version: shade.__v ?? null };
 }
+
+// Treat a missing list as empty (an empty id list must not mean "all variants").
+const variantsFor = async (ids) => (ids && ids.length ? (await beautyShadeVariants(ids)) || [] : []);
 
 exports.list = async (req, res, next) => {
   try {
-    const [variants, records] = await Promise.all([beautyShadeVariants(), Shade.find().lean()]);
+    const [variantsRaw, recordsRaw] = await Promise.all([beautyShadeVariants(), Shade.find().lean()]);
+
+    const variants = Array.isArray(variantsRaw) ? variantsRaw : [];
+    const records = (Array.isArray(recordsRaw) ? recordsRaw : []).map((shade) => ({
+      ...shade,
+      variantIds: Array.isArray(shade.variantIds) ? shade.variantIds : [],
+    }));
+
     const ids = new Set(variants.map(({ _id }) => String(_id)));
     const covered = new Set(records.flatMap(({ _id, variantIds }) => [String(_id), ...variantIds.map(String)]));
-    const shades = records.filter(({ deleted }) => !deleted)
+
+    let shades = records
+      .filter(({ deleted }) => !deleted)
       .map((shade) => adminShade(shade, shade.variantIds.filter((id) => ids.has(String(id)))));
+
     for (const variant of variants) {
-      if (variant.shadeProfile && !covered.has(String(variant._id))) shades.push(adminShade(legacyShade(variant)));
+      if (variant.shadeProfile && !covered.has(String(variant._id))) {
+        // Legacy shade: it is linked to its own variant.
+        shades.push(adminShade(legacyShade(variant), [variant._id]));
+      }
     }
-    shades.sort((left, right) => (left.depth ?? 11) - (right.depth ?? 11) || left.name.localeCompare(right.name));
+
+    const q = String(req.query.q || "").trim().toLowerCase();
+    if (q) {
+      shades = shades.filter(({ name, code, colorFamily, hex }) =>
+        [name, code, colorFamily, hex].some((value) => String(value || "").toLowerCase().includes(q)));
+    }
+    for (const key of ["undertone", "finish", "colorFamily"]) {
+      if (req.query[key]) shades = shades.filter((shade) => shade[key] === String(req.query[key]).toLowerCase());
+    }
+    if (req.query.depth !== undefined) {
+      const depth = Number(req.query.depth);
+      if (!Number.isInteger(depth) || depth < 1 || depth > 10) throw errorWithStatus(400, "Depth filter must be from 1 to 10.");
+      shades = shades.filter((shade) => shade.depth === depth);
+    }
+
+    shades.sort((left, right) =>
+      (left.depth ?? 11) - (right.depth ?? 11) || String(left.name || "").localeCompare(String(right.name || "")));
+
+    const total = shades.length;
+    let pagination;
+    if (req.query.page !== undefined || req.query.limit !== undefined) {
+      const page = Number(req.query.page || 1);
+      const limit = Number(req.query.limit || 24);
+      if (!Number.isInteger(page) || page < 1 || !Number.isInteger(limit) || limit < 1 || limit > 100) {
+        throw errorWithStatus(400, "Use a valid page and a limit from 1 to 100.");
+      }
+      shades = shades.slice((page - 1) * limit, page * limit);
+      pagination = { page, limit, total, pages: Math.ceil(total / limit) };
+    }
+
     res.json({
       status: true,
       shades,
-      families,
+      ...(pagination && { pagination }),
+      families: families || [],
       variants: variants.map(({ _id, variantName, sku, productId }) => ({ _id, variantName, sku, productId })),
     });
   } catch (error) {
@@ -83,7 +132,7 @@ async function findShade(id) {
   const record = await Shade.findById(id);
   if (record?.deleted) throw notFound();
   if (record) return { record };
-  const [variant] = await beautyShadeVariants([id]);
+  const [variant] = (await beautyShadeVariants([id])) || [];
   if (!variant?.shadeProfile) throw notFound();
   return { legacy: legacyShade(variant) };
 }
@@ -92,7 +141,7 @@ exports.get = async (req, res, next) => {
   try {
     const { record, legacy } = await findShade(req.params.id);
     const shade = record || legacy;
-    const variants = await beautyShadeVariants(shade.variantIds);
+    const variants = await variantsFor(shade.variantIds);
     res.json({ status: true, shade: adminShade(shade, variants.map(({ _id }) => _id)) });
   } catch (error) {
     next(error);
@@ -139,7 +188,7 @@ function getPayload(req) {
 
 async function validateLinks(ids, shadeId) {
   if (!ids.length) return;
-  const variants = await beautyShadeVariants(ids);
+  const variants = (await beautyShadeVariants(ids)) || [];
   if (variants.length !== ids.length) throw errorWithStatus(400, "Select SHADE variants belonging to beauty products.");
   const legacyIds = variants.filter(({ _id, shadeProfile }) => shadeProfile && String(_id) !== String(shadeId))
     .map(({ _id }) => _id);
@@ -167,14 +216,23 @@ async function save(req, res, next) {
     await Shade.init();
     const shade = record || new Shade(legacy ? { _id: legacy._id, legacy: true } : {});
     await validateLinks(payload.variantIds, shade._id);
+    const oldPublicId = shade.swatchPublicId;
+    const oldSwatchUrl = shade.swatchUrl;
     shade.set(payload);
     if (req.file) {
       await shade.validate(Object.keys(payload).filter((key) => key !== "swatchUrl"));
       const { image } = await readPhoto(req.file);
       asset = await storePhoto(image);
       shade.swatchUrl = asset.secure_url;
+      shade.swatchPublicId = asset.public_id || "";
+    } else if (payload.swatchUrl !== oldSwatchUrl) {
+      // A manually supplied URL replaces a previously uploaded Cloudinary asset.
+      shade.swatchPublicId = "";
     }
     await shade.save();
+    if (oldPublicId && oldPublicId !== shade.swatchPublicId) {
+      await cloudinary.uploader.destroy(oldPublicId).catch(() => {});
+    }
     const saved = adminShade(shade);
     return res.status(req.params.id ? 200 : 201).json({ status: true, shade: saved, shadeProfile: saved });
   } catch (error) {
@@ -194,6 +252,12 @@ exports.remove = async (req, res, next) => {
   try {
     const { record, legacy } = await findShade(req.params.id);
     if (req.body?.version !== undefined && req.body.version !== (record?.__v ?? null)) throw changed();
+    const linkedIds = (record || legacy).variantIds || [];
+    if (linkedIds.length) {
+      const linked = (await beautyShadeVariants(linkedIds)) || [];
+      if (linked.length) throw errorWithStatus(409, "Unlink this shade from its active beauty variants before deleting it.");
+    }
+    const publicId = record?.swatchPublicId;
     if (legacy) {
       await new Shade({ _id: legacy._id, legacy: true, deleted: true }).save({ validateBeforeSave: false });
     } else {
@@ -201,12 +265,13 @@ exports.remove = async (req, res, next) => {
       const result = record.legacy
         ? await Shade.updateOne(filter, {
           $set: { deleted: true, variantIds: [] },
-          $unset: { name: 1, code: 1, hex: 1, lab: 1, undertone: 1, depth: 1, finish: 1, colorFamily: 1, swatchUrl: 1 },
+          $unset: { name: 1, code: 1, hex: 1, lab: 1, undertone: 1, depth: 1, finish: 1, colorFamily: 1, swatchUrl: 1, swatchPublicId: 1 },
           $inc: { __v: 1 },
         })
         : await Shade.deleteOne(filter);
       if (!(result.modifiedCount || result.deletedCount)) throw changed();
     }
+    if (publicId) await cloudinary.uploader.destroy(publicId).catch(() => {});
     return res.json({ status: true });
   } catch (error) {
     return handleError(error, res, next);
