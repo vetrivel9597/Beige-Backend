@@ -61,6 +61,9 @@ const AdminSchema = new mongoose.Schema(
       enum: ["ACTIVE", "INACTIVE"],
       default: "ACTIVE",
     },
+    // Named role the permissions started from (SubAdminController.ROLE_PRESETS); "" for a custom set.
+    roleName: { type: String, default: "" },
+    roleCustomised: { type: Boolean, default: false },
     permissions: {
       type: [PermissionSchema],
       default: [],
@@ -69,6 +72,9 @@ const AdminSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    mfaSecret: { type: String, select: false },
+    mfaLastStep: { type: Number, select: false },
+    mfaRecoveryHashes: { type: [String], select: false, default: [] },
     resetOtp: {
       type: String,
       select: false,

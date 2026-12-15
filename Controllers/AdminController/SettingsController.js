@@ -1,4 +1,6 @@
 
+const { createAuditLog } = require("../../services/auditLogService");
+const { getAdvisor, testAdvisor } = require("../../services/claudeAdvisor");
 const SettingsModel = require("../../models/Settings");
 const nodemailer = require("nodemailer");
 
@@ -329,6 +331,10 @@ exports.updateSettings = async (req, res) => {
     }
 
     if (section === "shipping") {
+      if (String(updatedSection.freeShippingThreshold ?? "").trim() === "" ||
+          !Number.isFinite(Number(updatedSection.freeShippingThreshold)) || Number(updatedSection.freeShippingThreshold) < 0) {
+        return res.status(400).json({ status: false, message: "Enter a valid free shipping threshold." });
+      }
       if (!Array.isArray(updatedSection.zones)) {
         return res.status(400).json({
           status: false,
@@ -337,7 +343,11 @@ exports.updateSettings = async (req, res) => {
       }
 
       for (const zone of updatedSection.zones) {
-        if (Number(zone.shippingRate) < 0) {
+        const pincodes = String(zone.pincodes || "").split(/[\s,]+/).filter(Boolean);
+        if (zone.status === "ACTIVE" && (!pincodes.length || pincodes.some((pincode) => !/^[1-9]\d{5}$/.test(pincode)))) {
+          return res.status(400).json({ status: false, message: "Enter valid six-digit pincodes for active zones." });
+        }
+        if (!Number.isFinite(Number(zone.shippingRate)) || Number(zone.shippingRate) < 0) {
           return res.status(400).json({
             status: false,
             message: "Shipping rate cannot be negative",
@@ -353,6 +363,11 @@ exports.updateSettings = async (req, res) => {
     existingSettings.markModified(section);
 
     await existingSettings.save();
+    const audit = await createAuditLog({
+      req, action: "UPDATE", module: "SETTINGS", targetId: existingSettings._id,
+      targetName: section, description: `Updated ${section} settings`,
+      before: hideSecrets(oldSection), after: hideSecrets(existingSettings[section]),
+    });
 
     return res.status(200).json({
       status: true,
@@ -360,6 +375,7 @@ exports.updateSettings = async (req, res) => {
       data: {
         section,
         settings: hideSecrets(existingSettings.toObject()),
+        auditRecorded: audit.status,
       },
     });
   } catch (error) {
@@ -399,6 +415,7 @@ exports.uploadLogo = async (req, res) => {
       });
     }
 
+    const previousLogo = settings.store?.logo || "";
     settings.store = {
       ...settings.store,
       logo: logoUrl,
@@ -409,12 +426,18 @@ exports.uploadLogo = async (req, res) => {
     settings.markModified("store");
 
     await settings.save();
+    const audit = await createAuditLog({
+      req, action: "UPDATE", module: "SETTINGS", targetId: settings._id,
+      targetName: "Store logo", description: "Updated storefront logo",
+      before: { logo: previousLogo }, after: { logo: logoUrl },
+    });
 
     return res.status(200).json({
       status: true,
       message: "Store logo uploaded successfully",
       data: {
         logo: logoUrl,
+        auditRecorded: audit.status,
       },
     });
   } catch (error) {
@@ -487,6 +510,18 @@ exports.testConnection = async (req, res) => {
           connected: true,
         },
       });
+    }
+
+    if (integration === "llm" && ["claude", "anthropic"].includes(String(config.provider || "").trim().toLowerCase())) {
+      const { configured, model } = getAdvisor();
+      if (!configured || (config.model && config.model !== model)) {
+        return res.status(409).json({ status: false, message: "Set the Claude model and credentials on the backend before testing." });
+      }
+      if (await testAdvisor().catch(() => false)) {
+        return res.json({ status: true, message: "Claude responded and the configured model is available.",
+          data: { success: true, connected: true } });
+      }
+      return res.status(503).json({ status: false, message: "Unable to verify the configured Claude model." });
     }
 
     // Other providers require their own API-specific

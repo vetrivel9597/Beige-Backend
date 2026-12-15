@@ -1,6 +1,20 @@
 const mongoose = require("mongoose");
 const ProductModel = require("../../models/Product");
+const { loadCatalogVariants } = require("../../services/catalogVariants");
+const { isMatchingShade } = require("../../services/shadeLibrary");
 const ProductAiTagsModel = require("../../models/ProductAiTags");
+
+const { getSkinTypes } = require("../../services/aiSkinTypes");
+const { getActiveConcerns } = require("../../services/aiConcerns");
+
+exports.getTagOptions = async (req, res, next) => {
+  try {
+    const [{ skinTypes }, concerns] = await Promise.all([getSkinTypes(), getActiveConcerns()]);
+    res.set("Cache-Control", "no-store");
+    const option = ({ key, name }) => ({ key, name });
+    return res.json({ status: true, skinTypes: skinTypes.filter(({ active }) => active).map(option), concerns: concerns.map(option) });
+  } catch (error) { return next(error); }
+};
 
 const isValidObjectId = (id) => mongoose.Types.ObjectId.isValid(id);
 
@@ -16,7 +30,8 @@ const normalizeArray = (value) => {
 const getProductType = (product) =>
   normalizeString(product?.type || product?.productType);
 
-const validatePayload = (body, productType) => {
+const validatePayload = async (body, product) => {
+  const productType = getProductType(product);
   if (!["SKIN_CARE", "BEAUTY"].includes(productType)) {
     return "Invalid product type. Only SKIN_CARE and BEAUTY are supported";
   }
@@ -40,6 +55,14 @@ const validatePayload = (body, productType) => {
     !Array.isArray(body.contraindications)
   ) {
     return "Contraindications must be an array";
+  }
+
+  if (
+    body.safetyTags !== undefined &&
+    (!Array.isArray(body.safetyTags) || body.safetyTags.length > 30 ||
+      body.safetyTags.some((tag) => typeof tag !== "string" || tag.length > 60))
+  ) {
+    return "Safety tags must be a list of up to 30 short tags";
   }
 
   if (
@@ -81,11 +104,15 @@ const validatePayload = (body, productType) => {
     return "Please select at least one skin type";
   }
 
-  if (
-    productType === "BEAUTY" &&
-    !body.beauty?.productRole?.trim()
-  ) {
-    return "Please select a product role";
+  if (body.includeInAIRecommendations !== false) {
+    if (productType === "SKIN_CARE" && !body.concerns?.length) {
+      return "Add a concern before including this product in AI recommendations";
+    }
+    if (productType === "BEAUTY") {
+      if (!normalizeString(body.beauty?.productRole)) return "Please select a product role";
+      const variants = (await loadCatalogVariants([product])).get(String(product._id));
+      if (!variants.some(({ shadeProfile }) => isMatchingShade(shadeProfile))) return "Add a swatch in the shade library before including this product in AI recommendations";
+    }
   }
 
   return null;
@@ -106,6 +133,9 @@ const preparePayload = (body, productType) => ({
   timeOfUse: normalizeString(body.timeOfUse || "BOTH"),
 
   contraindications: normalizeArray(body.contraindications),
+
+  // Only overwrite safety tags when the form sends them, so older clients keep existing tags.
+  ...(body.safetyTags !== undefined ? { safetyTags: normalizeArray(body.safetyTags) } : {}),
 
   beauty: {
     productRole: normalizeString(body.beauty?.productRole),
@@ -186,10 +216,7 @@ exports.createProductAiTags = async (req, res) => {
       });
     }
 
-    const validationError = validatePayload(
-      req.body,
-      actualProductType
-    );
+    const validationError = await validatePayload(req.body, product);
 
     if (validationError) {
       return res.status(400).json({
@@ -293,10 +320,7 @@ exports.updateProductAiTags = async (req, res) => {
       });
     }
 
-    const validationError = validatePayload(
-      req.body,
-      actualProductType
-    );
+    const validationError = await validatePayload(req.body, product);
 
     if (validationError) {
       return res.status(400).json({

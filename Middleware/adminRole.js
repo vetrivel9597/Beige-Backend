@@ -33,7 +33,7 @@ function requireAdminRole(...roles) {
       return next();
     }
 
-    if (permitted.size > 0 && !permitted.has(role)) {
+    if (!permitted.has(role)) {
       return res.status(403).json({
         status: false,
         message: "Your admin role does not allow this action.",

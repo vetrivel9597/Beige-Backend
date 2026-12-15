@@ -51,6 +51,12 @@ const ProductAiTagsSchema = new mongoose.Schema(
       default: [],
     },
 
+    // Free-form tags matched by AI safety rules, e.g. retinoid, strong-exfoliant, aha, bha.
+    safetyTags: {
+      type: [String],
+      default: [],
+    },
+
     beauty: {
       productRole: {
         type: String,

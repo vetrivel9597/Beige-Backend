@@ -1,7 +1,9 @@
+const bcrypt = require("bcryptjs");
+const { randomBytes } = require("node:crypto");
 const mongoose = require("mongoose");
 const AdminModel = require("../../models/adminModule");
 
-const MODULES = [
+const MODULES = exports.MODULES = [
   "DASHBOARD",
   "PRODUCT",
   "CATEGORY",
@@ -18,6 +20,7 @@ const MODULES = [
   "LOOK_AI",
   "AI_SAFETY",
   "AI_SCAN_LOGS",
+  "AI_DERM_AUDIT",
   "MARKETING",
   "CMS",
   "NOTIFICATIONS",
@@ -26,6 +29,70 @@ const MODULES = [
   "SUB_ADMIN",
   "AUDIT_LOG",
 ];
+
+// Named roles from the Admin spec (4.6). Choosing one fills in the permission grid; it can still be adjusted.
+const ALL = ["view", "create", "edit", "delete", "export"];
+const grant = (actions, ...modules) => modules.map((module) => ({ module, actions }));
+const ROLE_PRESETS = exports.ROLE_PRESETS = {
+  CATALOG_MANAGER: {
+    label: "Catalog Manager",
+    description: "Products, categories, collections, shades and stock.",
+    grants: [
+      ...grant(["view"], "DASHBOARD"),
+      ...grant(ALL, "PRODUCT", "CATEGORY", "COLLECTION", "SHADES"),
+      ...grant(["view", "create", "edit", "export"], "INVENTORY", "WAREHOUSE"),
+      ...grant(["view", "edit"], "REVIEWS"),
+      ...grant(["view", "export"], "REPORTS"),
+    ],
+  },
+  ORDER_MANAGER: {
+    label: "Order Manager",
+    description: "Orders, shipping, returns and refunds.",
+    grants: [
+      ...grant(["view"], "DASHBOARD", "CUSTOMERS", "INVENTORY", "NOTIFICATIONS"),
+      ...grant(["view", "create", "edit", "export"], "ORDERS", "RETURNS"),
+      ...grant(["view", "export"], "PAYMENTS", "REPORTS"),
+    ],
+  },
+  SUPPORT: {
+    label: "Support",
+    description: "Helps customers with orders, returns, reviews and AI results.",
+    grants: [
+      ...grant(["view"], "DASHBOARD", "AI_SCAN_LOGS"),
+      ...grant(["view", "edit"], "ORDERS", "CUSTOMERS", "REVIEWS"),
+      ...grant(["view", "create", "edit"], "RETURNS"),
+    ],
+  },
+  AI_MANAGER: {
+    label: "AI Manager",
+    description: "SkinAI, LookAI, safety rules and scan logs; product AI tags and shades.",
+    grants: [
+      ...grant(["view"], "DASHBOARD", "REPORTS"),
+      ...grant(ALL, "SKIN_AI", "LOOK_AI", "AI_SAFETY"),
+      ...grant(["view", "edit", "export"], "AI_SCAN_LOGS"),
+      ...grant(["view", "create", "export"], "AI_DERM_AUDIT"),
+      ...grant(["view", "edit"], "PRODUCT", "SHADES"),
+    ],
+  },
+  DERMATOLOGIST: {
+    label: "Dermatologist",
+    description: "Labels opted-in SkinAI photos in blind review batches.",
+    grants: [
+      ...grant(["view", "edit"], "AI_DERM_AUDIT"),
+    ],
+  },
+};
+const presetPermissions = (key) => ROLE_PRESETS[key].grants.map(({ module, actions }) =>
+  Object.fromEntries([["module", module], ...ALL.map((action) => [action, actions.includes(action)])]));
+const sameGrants = (a, b) => {
+  const key = (list) => JSON.stringify([...list].map((p) => [p.module, ...ALL.map((action) => Boolean(p[action]))]).sort());
+  return key(a) === key(b);
+};
+
+exports.getRolePresets = (req, res) => res.json({
+  status: true,
+  data: Object.entries(ROLE_PRESETS).map(([key, { label, description }]) => ({ key, label, description, permissions: presetPermissions(key) })),
+});
 
 const isValidId = (id) => mongoose.Types.ObjectId.isValid(id);
 
@@ -110,100 +177,74 @@ exports.getAdminById = async (req, res) => {
   }
 };
 
+function readStaffDetails(body) {
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  const { status, permissions } = body;
+  if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw Object.assign(new Error("A name and valid email are required"), { status: 400 });
+  }
+  if (!["ACTIVE", "INACTIVE"].includes(status) || !Array.isArray(permissions)) {
+    throw Object.assign(new Error("Select a valid status and permissions"), { status: 400 });
+  }
+
+  const seen = new Set();
+  const grants = permissions.map((permission) => {
+    const module = permission?.module;
+    if (!MODULES.includes(module) || seen.has(module)) {
+      throw Object.assign(new Error("Each permission must use a distinct, valid module"), { status: 400 });
+    }
+    seen.add(module);
+    const { create, edit, delete: remove, export: download } = permission;
+    return {
+      module,
+      view: [permission.view, create, edit, remove, download].includes(true),
+      create: create === true,
+      edit: edit === true,
+      delete: remove === true,
+      export: download === true,
+    };
+  }).filter((permission) => permission.view);
+  if (!grants.length) {
+    throw Object.assign(new Error("Select at least one module permission"), { status: 400 });
+  }
+  const roleName = typeof body.roleName === "string" && body.roleName ? body.roleName : "";
+  if (roleName && !ROLE_PRESETS[roleName]) {
+    throw Object.assign(new Error("Select a valid role"), { status: 400 });
+  }
+  return { name, email, status, permissions: grants, roleName,
+    roleCustomised: Boolean(roleName) && !sameGrants(grants, presetPermissions(roleName)) };
+}
+
+exports.createAdmin = async (req, res, next) => {
+  try {
+    const details = readStaffDetails(req.body);
+    const admin = await AdminModel.create({
+      ...details,
+      role: "SUB_ADMIN",
+      createdBy: req.admin._id,
+      password: await bcrypt.hash(randomBytes(32).toString("hex"), 12),
+    });
+    return res.status(201).json({
+      status: true,
+      message: "Sub-admin created. They can set a password using Forgot Password.",
+      data: { id: admin.id },
+    });
+  } catch (error) {
+    if (error.code === 11000) {
+      return res.status(409).json({ status: false, message: "Email address already exists" });
+    }
+    return next(error);
+  }
+};
+
 exports.updateAdmin = async (req, res) => {
   try {
     const { id } = req.params;
-    const { name, email, status, permissions } = req.body;
-
     if (!isValidId(id)) {
-      return res.status(400).json({
-        status: false,
-        message: "Invalid sub-admin ID",
-      });
+      return res.status(400).json({ status: false, message: "Invalid sub-admin ID" });
     }
-
-    if (!name || !name.trim()) {
-      return res.status(400).json({
-        status: false,
-        message: "Name is required",
-      });
-    }
-
-    if (!email || !email.trim()) {
-      return res.status(400).json({
-        status: false,
-        message: "Email is required",
-      });
-    }
-
-    const normalizedEmail = email.trim().toLowerCase();
-
-    const validEmail =
-      /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail);
-
-    if (!validEmail) {
-      return res.status(400).json({
-        status: false,
-        message: "Enter a valid email address",
-      });
-    }
-
-    if (!["ACTIVE", "INACTIVE"].includes(status)) {
-      return res.status(400).json({
-        status: false,
-        message: "Invalid account status",
-      });
-    }
-
-    if (!Array.isArray(permissions)) {
-      return res.status(400).json({
-        status: false,
-        message: "Permissions must be an array",
-      });
-    }
-
-    const selectedPermissions = [];
-    const seenModules = new Set();
-
-    for (const permission of permissions) {
-      const module = permission?.module;
-
-      if (!MODULES.includes(module)) {
-        return res.status(400).json({
-          status: false,
-          message: `Invalid module: ${module || "Unknown"}`,
-        });
-      }
-
-      if (seenModules.has(module)) {
-        return res.status(400).json({
-          status: false,
-          message: `Duplicate module permission: ${module}`,
-        });
-      }
-
-      seenModules.add(module);
-
-      const edit = Boolean(permission.edit);
-      const view = Boolean(permission.view) || edit;
-
-      if (!view && !edit) {
-        continue;
-      }
-
-      selectedPermissions.push({
-        module,
-        view,
-        edit,
-      });
-    }
-
-    if (selectedPermissions.length === 0) {
-      return res.status(400).json({
-        status: false,
-        message: "Please select at least one module permission",
-      });
-    }
+    const details = readStaffDetails(req.body);
 
     const admin = await AdminModel.findOne({
       _id: id,
@@ -218,7 +259,7 @@ exports.updateAdmin = async (req, res) => {
     }
 
     const duplicateEmail = await AdminModel.findOne({
-      email: normalizedEmail,
+      email: details.email,
       _id: { $ne: id },
       isDeleted: { $ne: true },
     });
@@ -230,39 +271,8 @@ exports.updateAdmin = async (req, res) => {
       });
     }
 
-    // Preserve existing permission fields not editable in this form.
-    const existingPermissions = Array.isArray(admin.permissions)
-      ? admin.permissions
-      : [];
-
-    const existingPermissionMap = new Map(
-      existingPermissions.map((permission) => [
-        permission.module,
-        permission.toObject
-          ? permission.toObject()
-          : { ...permission },
-      ])
-    );
-
-    admin.permissions = selectedPermissions.map((permission) => {
-      const existing = existingPermissionMap.get(permission.module) || {};
-
-      return {
-        ...existing,
-        module: permission.module,
-        view: permission.view,
-        edit: permission.edit,
-      };
-    });
-
-    admin.name = name.trim();
-    admin.email = normalizedEmail;
-    admin.status = status;
-
-    // Invalidate existing sessions when the account is deactivated.
-    if (status === "INACTIVE") {
-      admin.sessionVersion = (admin.sessionVersion || 0) + 1;
-    }
+    admin.set(details);
+    admin.sessionVersion += 1;
 
     await admin.save();
 
@@ -285,7 +295,7 @@ exports.updateAdmin = async (req, res) => {
       });
     }
 
-    if (error.name === "ValidationError") {
+    if (error.status === 400 || error.name === "ValidationError") {
       return res.status(400).json({
         status: false,
         message: error.message,

@@ -2,6 +2,8 @@
 const mongoose = require("mongoose");
 
 const InventoryModel = require("../../models/Inventory");
+const ProductVariant = require("../../models/ProductVariant");
+const { loadCatalogVariants } = require("../../services/catalogVariants");
 const ProductModel = require("../../models/Product");
 const WarehouseModel = require("../../models/Warehouse");
 const StockAdjustmentModel = require("../../models/StockAdjustment");
@@ -14,6 +16,34 @@ const getStockStatus = (available, threshold) => {
   return "IN_STOCK";
 };
 
+const variantPopulation = {
+  path: "variantId",
+  select: "variantName variantType sku barcode price",
+  transform: (document, id) => document || id,
+};
+
+function inventoryVariant(item) {
+  if (item.variantId?.variantName) return item.variantId;
+  return item.productId?.variants?.find((variant) => String(variant._id) === String(item.variantId));
+}
+
+exports.getVariants = async (req, res, next) => {
+  try {
+    const { productId } = req.params;
+    if (!mongoose.isObjectIdOrHexString(productId)) {
+      return res.status(400).json({ status: false, message: "Invalid product ID." });
+    }
+    const product = await ProductModel.findById(productId).select("variants").lean();
+    if (!product) return res.status(404).json({ status: false, message: "Product was not found." });
+    const variants = (await loadCatalogVariants([product])).get(productId) || [];
+    return res.json({ status: true, data: variants.map(({ variantId, label, sku }) => ({
+      _id: variantId, variantName: label, sku,
+    })) });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 const formatInventory = (inventory) => {
   const item = inventory.toObject
     ? inventory.toObject()
@@ -22,14 +52,7 @@ const formatInventory = (inventory) => {
   const product = item.productId;
   const warehouse = item.warehouseId;
 
-  let variant = null;
-
-  if (product && Array.isArray(product.variants)) {
-    variant =
-      product.variants.find(
-        (v) => String(v._id) === String(item.variantId)
-      ) || null;
-  }
+  const variant = inventoryVariant(item);
 
   return {
     ...item,
@@ -46,12 +69,13 @@ const formatInventory = (inventory) => {
       ? {
           _id: variant._id,
           variantName:
+            variant.variantName ||
             variant.name ||
             variant.size ||
             variant.shade ||
             variant.variantType ||
             "",
-          name: variant.name || "",
+          name: variant.variantName || variant.name || "",
           sku: variant.sku || "",
           barcode: variant.barcode || "",
           price: variant.price || 0,
@@ -107,6 +131,7 @@ exports.getInventory = async (req, res) => {
         path: "productId",
         select: "productname productType productimages sku variants",
       })
+      .populate(variantPopulation)
       .populate({
         path: "warehouseId",
         select: "warehouseName warehouseCode",
@@ -121,15 +146,13 @@ exports.getInventory = async (req, res) => {
         const product = item.productId;
         const warehouse = item.warehouseId;
 
-        const variant = product?.variants?.find(
-          (v) => String(v._id) === String(item.variantId)
-        );
+        const variant = inventoryVariant(item);
 
         return (
           product?.productname?.toLowerCase().includes(searchText) ||
           item.sku?.toLowerCase().includes(searchText) ||
           variant?.sku?.toLowerCase().includes(searchText) ||
-          variant?.name?.toLowerCase().includes(searchText) ||
+          (variant?.variantName || variant?.name)?.toLowerCase().includes(searchText) ||
           item.batchNumber?.toLowerCase().includes(searchText) ||
           warehouse?.warehouseName?.toLowerCase().includes(searchText)
         );
@@ -182,6 +205,7 @@ exports.getInventoryById = async (req, res) => {
         path: "productId",
         select: "productname productType productimages sku variants",
       })
+      .populate(variantPopulation)
       .populate({
         path: "warehouseId",
         select: "warehouseName warehouseCode address city state",
@@ -321,7 +345,7 @@ exports.receiveStock = async (req, res) => {
       });
     }
 
-    const variant = product.variants.id(variantId);
+    const variant = await ProductVariant.findOne({ _id: variantId, productId }).lean() || product.variants.id(variantId);
 
     if (!variant) {
       return res.status(404).json({
@@ -387,7 +411,7 @@ exports.receiveStock = async (req, res) => {
       newStock: inventory.onHand,
       reason: "STOCK_RECEIVED",
       notes,
-      adjustedBy: req.adminId || null,
+      adjustedBy: req.admin?._id || req.adminId || null,
     });
 
     const populated = await InventoryModel.findById(inventory._id)
@@ -395,6 +419,7 @@ exports.receiveStock = async (req, res) => {
         path: "productId",
         select: "productname productType productimages sku variants",
       })
+      .populate(variantPopulation)
       .populate({
         path: "warehouseId",
         select: "warehouseName warehouseCode",
@@ -637,7 +662,7 @@ exports.adjustStock = async (req, res) => {
       newStock,
       reason,
       notes,
-      adjustedBy: req.adminId || null,
+      adjustedBy: req.admin?._id || req.adminId || null,
     });
 
     return res.status(200).json({

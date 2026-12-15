@@ -35,6 +35,22 @@ const ProductVariantSchema = new mongoose.Schema(
       default: 0,
       min: 0,
     },
+    shadeProfile: {
+      type: new mongoose.Schema({
+        hex: { type: String, required: true, match: /^#[0-9a-f]{6}$/i },
+        lab: {
+          l: { type: Number, required: true, min: 0, max: 100 },
+          a: { type: Number, required: true },
+          b: { type: Number, required: true },
+        },
+        undertone: { type: String, required: true, enum: ["warm", "cool", "neutral", "olive"] },
+        colorFamily: { type: String, default: "" },
+        depth: { type: Number, required: true, min: 1, max: 10 },
+        finish: { type: String, required: true, enum: ["matte", "dewy", "satin", "shimmer", "natural"] },
+        swatchUrl: { type: String, default: "" },
+      }, { _id: false }),
+      default: undefined,
+    },
     barcode: {
       type: String,
       trim: true,
@@ -43,6 +59,7 @@ const ProductVariantSchema = new mongoose.Schema(
   },
   {
     timestamps: true,
+    optimisticConcurrency: true,
   }
 );
 

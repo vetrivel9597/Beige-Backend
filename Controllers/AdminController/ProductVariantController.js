@@ -282,6 +282,7 @@ exports.updateProductVariant = async (req, res) => {
     }
 
     variant.variantType = normalizedType;
+    if (normalizedType !== "SHADE") variant.shadeProfile = undefined;
     variant.variantName = normalizedName;
     variant.sku = normalizedSku;
     variant.price = numericPrice;

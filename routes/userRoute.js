@@ -1,11 +1,14 @@
+const { publicConfig, requireEnabled, streamAvailability } = require("../services/aiAvailability");
+const LookRecipes = require("../Controllers/LookRecipesController");
 var express = require("express");
 var router = express.Router();
 const Userroute = require("../Controllers/UserController");
 const blogModule = require("../models/Blog");
 const faqModule = require('../models/faq');
 const categoryModule = require('../models/categories');
+const adminAuth = require("../Middleware/adminAuth");
+const CheckAdminPermission = require("../Middleware/CheckAdminPermission");
 const userauth = require("../Middleware/auth")
-const siteSetting = require("../models/siteSetting.js")
 const { uploads } = require("../cloudinary/storage");
 const paymentController = require('../Controllers/payment.js');
 const optionalAuth = require('../Middleware/optionalAuth');
@@ -19,6 +22,8 @@ const UserMarketingController = require("../Controllers/UserMarketingController.
 const LandingPage = require("../models/LandingPage");
 const CmsBanner = require("../models/Banner");
 const CmsBlog = require("../models/Blog");
+const { getOpenDeletionRequest, submitDeletionRequest } = require("../services/privacyRequests");
+const StorefrontShades = require("../Controllers/StorefrontShadesController");
 const CmsStaticPage = require("../models/StaticPage");
 require('../config/environment');
 
@@ -28,6 +33,7 @@ require('../config/environment');
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
+    files: 3,
     fileSize: 50 * 1024 * 1024,
   },
   fileFilter: (req, file, cb) => {
@@ -54,16 +60,25 @@ const upload = multer({
   },
 });
 
-const aiMediaUpload = (req, res, next) => {
-  upload.single("image")(req, res, (error) => {
-    if (!error) return next();
-
+function checkedAiUpload(readFiles, normalize = () => {}) {
+  return (req, res, next) => readFiles(req, res, (error) => {
+    if (!error) {
+      normalize(req);
+      return next();
+    }
     const message = error instanceof multer.MulterError && error.code === "LIMIT_FILE_SIZE"
       ? "Upload file must be 50 MB or smaller."
       : error.message || "Unable to receive the uploaded media.";
     return res.status(400).json({ success: false, message });
   });
-};
+}
+
+const aiMediaUpload = checkedAiUpload(upload.fields([
+  { name: "image", maxCount: 1 }, { name: "reference", maxCount: 1 },
+]), (req) => { req.file = req.files?.image?.[0]; });
+const skinMediaUpload = checkedAiUpload(upload.fields(
+  ["image", "left", "right", "frame2", "frame3"].map((name) => ({ name, maxCount: 1 }))
+), (req) => { req.file = req.files?.image?.[0]; });
 
 
 // Public, read-only views of content managed in the admin CMS.
@@ -147,17 +162,12 @@ router.get('/api/catalog', async (req, res, next) => {
   try {
     const [categories, products] = await Promise.all([
       categoryModule.find({}),
-      Product.find({ productStatus: 1 })
+      Product.find({ productStatus: 1 }).select("-costPrice")
     ]);
     res.json({ status: true, categories, products });
   } catch (error) { next(error); }
 });
-router.get('/api/checkout-settings', async (req, res, next) => {
-  try {
-    const settings = await siteSetting.findOne({});
-    res.json({ status: true, Gst: settings?.tax_Rate || 0, Shipping: settings?.ShippingCharge || 0, razorpayKeyId: process.env.RAZORPAY_KEY_ID || '' });
-  } catch (error) { next(error); }
-});
+router.get('/api/checkout-settings', require("../services/checkoutShipping").checkoutSettings);
 router.get('/api/faqs', async (req, res, next) => {
   try { res.json({ status: true, faqs: await faqModule.find().sort({ createdAt: -1 }) }); }
   catch (error) { next(error); }
@@ -167,17 +177,37 @@ router.get('/api/marketing/referral', userauth, UserMarketingController.getRefer
 router.post('/api/marketing/apply-coupon', userauth, UserMarketingController.applyCoupon);
 router.get('/api/product/:category/:pagelink', async (req, res, next) => {
   try {
-    const product = await Product.findOne({ pagelink: req.params.pagelink.trim().toLowerCase() });
+    const product = await Product.findOne({ pagelink: req.params.pagelink.trim().toLowerCase(), productStatus: 1 }).select("-costPrice");
     if (!product) return res.status(404).json({ status: false, message: 'Product not found' });
     res.json({ status: true, product });
   } catch (error) { next(error); }
 });
+router.get('/products/:productId/variants', StorefrontShades.productVariants);
 router.get('/products/:productId/reviews', optionalAuth, ReviewController.listProductReviews);
 router.post('/products/:productId/reviews', userauth, ReviewController.createProductReview);
 router.get('/api/auth/me', userauth, Userroute.getCurrentUser);
 router.post('/api/auth/logout', userauth, Userroute.logout);
+router.get('/api/account/deletion-request', userauth, async (req, res, next) => {
+  try {
+    const request = await getOpenDeletionRequest(res.locals.user_id);
+    return res.json({ status: true, request });
+  } catch (error) { return next(error); }
+});
+router.post('/api/account/deletion-request', userauth, async (req, res, next) => {
+  try {
+    const request = await submitDeletionRequest(res.locals.user_id);
+    return res.json({ status: true, request });
+  } catch (error) { return next(error); }
+});
+router.get('/api/v1/ai/config', publicConfig);
+router.get('/api/v1/ai/availability', streamAvailability);
+router.post('/api/v1/ai/events', require('../services/aiFunnel').recordEvent);
+router.get('/api/ai/look-recipes', requireEnabled('look'), LookRecipes.publicList);
+router.post('/api/ai/look-recipes/:slug/kit', userauth, requireEnabled('look'), LookRecipes.addKit);
+router.get('/api/ai/shades', requireEnabled('look'), StorefrontShades.list);
 router.get('/api/ai/analyses', userauth, aiAnalysisController.list);
 router.delete('/api/ai/analyses', userauth, aiAnalysisController.removeAll);
+router.post('/api/ai/analyses/:id/feedback', userauth, aiAnalysisController.submitFeedback);
 
 router.get('/', Userroute.homepage);
 router.get('/Userroute', Userroute.homepage);
@@ -200,12 +230,10 @@ router.get('/faq', async (req, res, next) => {
 router.get('/offers', Userroute.offerPage);
 router.get('/profile', userauth, Userroute.getProfile);
 router.get('/my-orders', userauth, Userroute.getuserorders);
+router.post('/api/v1/orders/:id/cancel', userauth, require('../services/orderCancellation').customerCancel);
 router.get('/my-address', userauth, Userroute.getAddresses);
 router.get('/cart', Userroute.viewcart);
-router.get('/shipping', async (req, res, next) => {
-  try { const settings = await siteSetting.findOne({}); res.json({ status: true, Gst: settings?.tax_Rate || 0, Shipping: settings?.ShippingCharge || 0, razorpayKeyId: process.env.RAZORPAY_KEY_ID || '' }); }
-  catch (error) { next(error); }
-});
+router.get('/shipping', require("../services/checkoutShipping").checkoutSettings);
 router.get('/category/:categoryname', (req, res, next) => { req.query.categoryname = req.params.categoryname.replace(/-/g, ' '); return Userroute.Category(req, res, next); });
 router.get('/haircare', (req, res) => Userroute.searchItem({ query: { q: 'hair' } }, res));
 
@@ -273,34 +301,60 @@ router.post("/product-offer", Userroute.getProductOffer);
 router.get('/products', Userroute.prodcutcategory);
 
 
+router.get("/api/auth/google", AuthController.googleChallenge);
+router.post("/api/auth/google", AuthController.googleLogin);
 router.post("/login", AuthController.login);
 router.post("/register", AuthController.register);
 router.post("/verifyOTP", AuthController.verifyOTP);
 router.post("/resendOTP", AuthController.resendOTP);
 router.post("/forgot-password", AuthController.forgotPassword);
 router.post("/reset-password", AuthController.resetPassword);
-router.post("/skinAnalyze", aiMediaUpload, AiController.SkinAnalyze);
-router.post("/makeupBaseAnalyze", aiMediaUpload, AiController.MakeupAnalyze);
-router.post("/Wishlist", Userroute.Wishlist);
-router.post("/cart", Userroute.cart);
+function requireAnalysisConsent(req, res, next) {
+  if (req.body?.consent !== "true") {
+    return res.status(400).json({ success: false, message: "Consent is required to analyze a face image." });
+  }
+  if (req.body.saveResult === "true" && !req.authUserId) {
+    return res.status(401).json({ success: false, message: "Sign in to save your analysis." });
+  }
+  return next();
+}
+
+router.post("/skinAnalyze", requireEnabled("skin"), optionalAuth, skinMediaUpload, requireAnalysisConsent, AiController.SkinAnalyze);
+router.post("/skinAnalyze/follow-up", requireEnabled("skin"), optionalAuth, AiController.finishSkinFollowUp);
+router.post("/makeupBaseAnalyze", requireEnabled("look"), optionalAuth, aiMediaUpload, requireAnalysisConsent, AiController.MakeupAnalyze);
+router.post("/Wishlist", userauth, Userroute.Wishlist);
+router.post("/cart", userauth, Userroute.cart);
 
 
 
 
+router.get("/api/v1/store-credit", userauth, require("../services/storeCredit").getBalance);
 router.post("/create-order", userauth, paymentController.createOrder);
 router.post("/verify-payments", userauth, paymentController.verifyPayment);
-router.post("/past-orders", paymentController.pastOrder);
-router.post("/return-Orders", paymentController.returnOrders);
+router.post("/past-orders", userauth, paymentController.pastOrder);
+const returnPhotos = multer({
+  storage: multer.memoryStorage(),
+  limits: { files: 3, fileSize: 8 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => cb(["image/jpeg", "image/png", "image/webp"].includes(file.mimetype)
+    ? null : new Error("Photos must be JPEG, PNG or WebP."), true),
+}).array("photos", 3);
+router.post("/return-Orders", userauth, (req, res, next) => returnPhotos(req, res, (error) => {
+  if (!error) return next();
+  const message = error instanceof multer.MulterError
+    ? (error.code === "LIMIT_FILE_SIZE" ? "Each photo must be 8 MB or smaller." : "Attach up to 3 photos.")
+    : error.message;
+  return res.status(400).json({ status: false, message });
+}), paymentController.returnOrders);
 
 
-router.get("/delivery-history/:orderId", paymentController.getDeliveryHistory);
-router.get("/all-deliveries", paymentController.getAllDeliveries);
-router.get("/delivery/:orderId", paymentController.getDeliveryByOrderId);
-router.get("/user-deliveries/:userid", paymentController.getUserDeliveries);
-router.post("/update-delivery/:orderId", paymentController.updateDeliveryStatus);
-router.post("/update-tracking/:orderId", paymentController.updateTrackingDetails);
-router.post("/create-delivery", paymentController.createDelivery);
-router.delete("/delete-delivery/:orderId", paymentController.deleteDelivery);
+router.get("/delivery-history/:orderId", userauth, paymentController.getDeliveryHistory);
+router.get("/all-deliveries", adminAuth, CheckAdminPermission("ORDERS", "view"), paymentController.getAllDeliveries);
+router.get("/delivery/:orderId", userauth, paymentController.getDeliveryByOrderId);
+router.get("/user-deliveries/:userid", userauth, paymentController.getUserDeliveries);
+router.post("/update-delivery/:orderId", adminAuth, CheckAdminPermission("ORDERS", "edit"), paymentController.updateDeliveryStatus);
+router.post("/update-tracking/:orderId", adminAuth, CheckAdminPermission("ORDERS", "edit"), paymentController.updateTrackingDetails);
+router.post("/create-delivery", adminAuth, CheckAdminPermission("ORDERS", "edit"), paymentController.createDelivery);
+router.delete("/delete-delivery/:orderId", adminAuth, CheckAdminPermission("ORDERS", "delete"), paymentController.deleteDelivery);
 
 
 

@@ -1,15 +1,15 @@
+const { loadCatalogVariants, resolveCartVariant, stockKey } = require("./catalogVariants");
 const Coupon = require("../models/Coupon");
 const CouponUsage = require("../models/CouponUsage");
 const UserCart = require("../models/usercart");
 const Orders = require("../models/Orders");
-const SiteSetting = require("../models/siteSetting");
-
-const FREE_SHIPPING_THRESHOLD = 1499;
+const { getLiveOffers, priceLine, productPrice } = require("../utils/cartPricing");
+const { getShippingOptions } = require("./checkoutShipping");
 
 const quoteError = (message, status = 400) => Object.assign(new Error(message), { status });
 
 const eligibleLine = (line, coupon) => {
-  const product = line.productid;
+  const { product } = line;
   const productIds = (coupon.applicableProducts || []).map(String);
   const categoryIds = (coupon.applicableCategories || []).map(String);
   if (productIds.length && !productIds.includes(String(product?._id))) return false;
@@ -17,31 +17,43 @@ const eligibleLine = (line, coupon) => {
   return true;
 };
 
-async function getCheckoutQuote(userId, requestedCode) {
+async function getCheckoutQuote(userId, requestedCode, { pincode, requireServiceable } = {}) {
   const cart = await UserCart.findOne({ userid: userId }).populate("product.productid");
   if (!cart?.product?.length) throw quoteError("Your cart is empty.");
 
+  const [offers, variants] = await Promise.all([
+    getLiveOffers(), loadCatalogVariants(cart.product.map(({ productid }) => productid).filter(Boolean)),
+  ]);
+  const requestedStock = new Map();
   const lines = [];
   let subtotal = 0;
+  let originalSubtotal = 0;
   for (const item of cart.product) {
     const product = item.productid;
     const quantity = Number(item.quantity);
     if (!product || product.productStatus !== 1 || !Number.isInteger(quantity) || quantity < 1) {
       throw quoteError("A cart item is no longer available. Refresh your cart.", 409);
     }
-    if (quantity > Number(product.quantity || 0)) {
-      throw quoteError(`${product.productname} does not have enough stock.`, 409);
+    const variant = resolveCartVariant(product, variants.get(String(product._id)), item.variantId);
+    if (!variant) throw quoteError(`Select an available size or shade for ${product.productname}.`, 409);
+    const key = stockKey(product._id, variant);
+    const totalQuantity = (requestedStock.get(key) || 0) + quantity;
+    if (totalQuantity > variant.stock) {
+      throw quoteError(`${product.productname} · ${variant.label} does not have enough stock.`, 409);
     }
-    const unitPrice = Number(product.discount_price || product.final_price || product.price || 0);
-    if (!Number.isFinite(unitPrice) || unitPrice < 0) throw quoteError("A cart item has an invalid price.", 409);
-    subtotal += unitPrice * quantity;
-    lines.push({ item, product, quantity, unitPrice });
+    requestedStock.set(key, totalQuantity);
+    const price = productPrice(product, variant);
+    if (!Number.isFinite(price) || price < 0) throw quoteError("A cart item has an invalid price.", 409);
+    const pricing = priceLine(product, quantity, offers, variant);
+    subtotal += pricing.lineTotal;
+    originalSubtotal += pricing.originalTotal;
+    lines.push({ item, product, variant, quantity, unitPrice: pricing.offerPrice, pricing });
   }
   subtotal = Number(subtotal.toFixed(2));
+  originalSubtotal = Number(originalSubtotal.toFixed(2));
 
-  const setting = await SiteSetting.findOne({}).select("ShippingCharge").lean();
-  const configuredShipping = Number(setting?.ShippingCharge || 0);
-  const shippingCharge = subtotal >= FREE_SHIPPING_THRESHOLD ? 0 : configuredShipping;
+  const { shippingRate, freeShippingThreshold } = await getShippingOptions(pincode, { requireServiceable });
+  const shippingCharge = subtotal >= freeShippingThreshold ? 0 : shippingRate;
   const code = String(requestedCode === undefined ? cart.promoCode || "" : requestedCode).trim().toUpperCase();
 
   let coupon = null;
@@ -112,6 +124,8 @@ async function getCheckoutQuote(userId, requestedCode) {
     cart,
     lines,
     subtotal,
+    originalSubtotal,
+    offerDiscount: Number((originalSubtotal - subtotal).toFixed(2)),
     shippingCharge: Number(shippingCharge.toFixed(2)),
     effectiveShippingCharge: Number(Math.max(0, shippingCharge - (coupon?.type === "FREE_SHIPPING" ? discountAmount : 0)).toFixed(2)),
     originalShippingCharge: shippingCharge,

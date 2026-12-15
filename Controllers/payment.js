@@ -1,3 +1,7 @@
+const { notifyOrder } = require("../services/customerNotify");
+const { planOrderStock, applyOrderStock, recordAllocations } = require("../services/orderStock");
+const { getCheckoutAttribution } = require("../services/aiAttribution");
+const { removePurchasedItems } = require("../services/cartProducts");
 var express = require('express');
 const Razorpay = require('razorpay')
 const PaymentDetail = require('../models/payment-details');
@@ -23,10 +27,37 @@ const Delivery = require("../models/Delivery")
 const Return = require("../models/ReturnModel");
 const Coupon = require("../models/Coupon");
 const CouponUsage = require("../models/CouponUsage");
-//const { getCheckoutQuote } = require("../services/checkoutQuote");
-const { getCheckoutQuote } = require("../utils/checkoutQuote"); // adjust path
+const { returnValues } = require("../services/returnValues");
+const { changeStoreCredit } = require("../services/storeCredit");
+const { deliveryPincode } = require("../services/checkoutShipping");
+const { getCheckoutQuote } = require("../services/checkoutQuote");
 
 const RETURN_WINDOW_DAYS = 7;
+// "Unopened only" applies to returns that are not about a fault with the product.
+const FAULT_REASONS = ["DAMAGED_PRODUCT", "WRONG_PRODUCT", "DEFECTIVE_PRODUCT", "QUALITY_ISSUE", "MISSING_ITEMS"];
+
+async function returnPolicy() {
+  const settings = await require("../models/Settings").findOne().select("policies").lean();
+  const policies = settings?.policies || {};
+  const days = Number(policies.returnWindowDays);
+  return {
+    windowDays: Number.isInteger(days) && days >= 0 && days <= 365 ? days : RETURN_WINDOW_DAYS,
+    requireUnopened: policies.requireUnopenedProducts !== false,
+  };
+}
+
+// Customer photos for a return (up to 3 images), stored after the request is accepted.
+async function uploadReturnPhotos(files, returnId) {
+  const urls = [];
+  for (const [index, file] of (files || []).entries()) {
+    const result = await new Promise((resolve, reject) => {
+      cloudinary.uploader.upload_stream({ folder: "returns", resource_type: "image", public_id: `${returnId}-${index + 1}` },
+        (error, uploaded) => (error ? reject(error) : resolve(uploaded))).end(file.buffer);
+    });
+    urls.push(result.secure_url);
+  }
+  return urls;
+}
 
 const ALLOWED_REASONS = [
 	"DAMAGED_PRODUCT",
@@ -41,9 +72,9 @@ const ALLOWED_REASONS = [
 const generateReturnId = () =>
 	`RET-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
 
-// same product + size + shade = same order line
-const lineKey = (productId, size, shade) =>
-	`${String(productId)}|${size || ""}|${shade || ""}`;
+const lineKey = (productId, size, shade, variantId) =>
+  JSON.stringify([String(productId), variantId ? String(variantId) : "", size || "", shade || ""]);
+const returnError = (status, message) => Object.assign(new Error(message), { status });
 
 
 
@@ -426,10 +457,136 @@ exports.verify = async (req, res) => {
 
 
 
+async function writePaidOrder({ existingPayment, checkoutData, payment, requireStock }, session) {
+  const { orderId, invoiceId } = existingPayment;
+  const { id: paymentId, signature = "" } = payment;
+  const existing = await Orders.findOne({ orderId }).session(session || null);
+  if (existing) return { order: existing, created: false };
+
+  const allocations = session ? await planOrderStock(checkoutData.product, session) : undefined;
+  if (allocations) await applyOrderStock(allocations, orderId, session);
+  const needsReview = allocations === null;
+  if (needsReview && requireStock) {
+    throw Object.assign(new Error("Some items are no longer in stock. Refresh your bag."), { status: 409 });
+  }
+  const recordedStatus = needsReview ? "PENDING" : "CONFIRMED";
+  const [order] = await Orders.create([{
+    userid: existingPayment.userId,
+    orderId,
+    invoiceId,
+    paymentDetailId: existingPayment._id,
+    product: checkoutData.product,
+    delivery_Address: checkoutData.delivery_Address,
+    productStatus: needsReview ? "Pending" : "Confirmed",
+    orderStatus: recordedStatus,
+    stockStatus: session ? (needsReview ? "REVIEW" : "ALLOCATED") : undefined,
+    stockAllocations: recordAllocations(allocations),
+    paymentStatus: "PAID",
+    paymentMethod: payment.method || "RAZORPAY",
+    shippingCharge: Number(checkoutData.shippingCharge) || 0,
+    gstPercentage: Number(checkoutData.gstPercentage) || 0,
+    totalDiscount: Number(checkoutData.totalDiscount) || 0,
+    amount: Number(existingPayment.amount),
+    barcode: `BC-${orderId}`,
+    couponDiscount: Number(checkoutData.couponDiscount) || 0,
+    couponDiscountAmount: Number(checkoutData.couponDiscountAmount) || 0,
+    promoCode: checkoutData.promoCode || "",
+    orderdate: new Date(),
+    deliveryStatus: needsReview ? "Pending stock review" : "Processing",
+    source: "WEBSITE",
+    purchaseSource: checkoutData.purchaseSource || "DIRECT",
+    subtotal: Number(checkoutData.subtotal) || 0,
+    taxAmount: Number(checkoutData.taxAmount) || 0,
+    statusHistory: [{
+      status: recordedStatus,
+      comment: needsReview ? "Payment received. Review stock before fulfillment." : "Payment verified and order placed successfully",
+      changedBy: existingPayment.userId,
+      changedAt: new Date(),
+    }],
+  }], session ? { session } : {});
+
+  const paid = {
+    paymentId, signature,
+    status: "SUCCESS", invoice: invoiceId, barcode: order.barcode,
+    ...(requireStock ? { paymentStatus: "PAID", paidAt: new Date() } : {}),
+  };
+  await PaymentDetail.updateOne({ _id: existingPayment._id }, { $set: paid }, session ? { session } : {});
+  Object.assign(existingPayment, paid);
+  const delivery = await Delivery.findOneAndUpdate(
+    { orderId },
+    { $setOnInsert: {
+      userid: existingPayment.userId,
+      deliveryStatus: "Ordered",
+      statusHistory: [{
+        deliveryStatus: "Ordered",
+        message: needsReview ? "Payment received; waiting for stock review." : "Your order has been placed successfully",
+      }],
+    } },
+    { upsert: true, new: true, ...(session && { session }) }
+  );
+  return { order, delivery, created: true };
+}
+
+async function payWithStoreCredit({ userId, orderId, invoiceId, checkoutSnapshot, cartId, cartVersion, amountInPaise }) {
+  return mongoose.connection.transaction(async (session) => {
+    const existing = await Orders.findOne({ userid: userId, orderId }).session(session);
+    if (existing) return { order: existing, created: false };
+
+    const cartUnchanged = await Cart.exists({ _id: cartId, userid: userId, __v: cartVersion }).session(session);
+    if (!cartUnchanged) {
+      throw Object.assign(new Error("Your bag changed. Refresh it before paying with store credit."), { status: 409 });
+    }
+    const [payment] = await PaymentDetail.create([{
+      userId, orderId, invoiceId, amount: amountInPaise / 100, currency: "INR",
+      paymentMethod: "STORE_CREDIT", gateway: "STORE_CREDIT", status: "PENDING",
+      responseData: { checkout: checkoutSnapshot },
+    }], { session });
+
+    const result = await writePaidOrder({
+      existingPayment: payment, checkoutData: checkoutSnapshot,
+      payment: { id: orderId, method: "STORE_CREDIT" }, requireStock: true,
+    }, session);
+    await changeStoreCredit({
+      key: `purchase:${orderId}`, userId, orderId: result.order._id,
+      amountPaise: -amountInPaise, type: "PURCHASE",
+    }, session);
+
+    if (checkoutSnapshot.couponId) {
+      const countQuery = { couponId: checkoutSnapshot.couponId, userId };
+      const coupon = await Coupon.findOneAndUpdate({
+        _id: checkoutSnapshot.couponId, updatedAt: checkoutSnapshot.couponUpdatedAt,
+        isActive: true, validFrom: { $lte: new Date() }, validTo: { $gte: new Date() },
+        $expr: { $or: [{ $eq: [{ $ifNull: ["$totalUsageLimit", 0] }, 0] }, { $lt: ["$usedCount", "$totalUsageLimit"] }] },
+      }, { $inc: { usedCount: 1 } }, { session });
+      if (!coupon || (coupon.perCustomerLimit && await CouponUsage.countDocuments(countQuery).session(session) >= coupon.perCustomerLimit)) {
+        throw Object.assign(new Error("The coupon changed or reached its usage limit. Refresh your bag."), { status: 409 });
+      }
+      await CouponUsage.create([{
+        couponId: checkoutSnapshot.couponId, userId, orderId: result.order._id,
+        orderNumber: invoiceId, discountAmount: checkoutSnapshot.couponDiscountAmount,
+      }], { session });
+    }
+    await removePurchasedItems(userId, orderId, checkoutSnapshot, session);
+    return result;
+  });
+}
+
 exports.createOrder = async (req, res) => {
+  const userId = res.locals.user_id;
+  let creditOrderId;
   try {
-    const userId = res.locals.user_id;
     const body = req.body?.data || req.body || {};
+    const storeCredit = body.paymentMethod === "STORE_CREDIT";
+    if (storeCredit && (typeof body.checkoutId !== "string" || !/^[a-f0-9-]{36}$/i.test(body.checkoutId))) {
+      return res.status(400).json({ status: false, message: "A checkout reference is required for store credit." });
+    }
+    creditOrderId = storeCredit
+      ? "credit_" + crypto.createHash("sha256").update(`${userId}:${body.checkoutId}`).digest("hex").slice(0, 32)
+      : null;
+    if (creditOrderId) {
+      const existing = await Orders.findOne({ userid: userId, orderId: creditOrderId }).lean();
+      if (existing) return res.json({ success: true, message: "Order already placed.", data: { paidWithStoreCredit: true, order: existing } });
+    }
     const user = await User.findById(userId).select("username email mobile");
     if (!user) return res.status(404).json({ status: false, message: "User not found." });
 
@@ -439,6 +596,9 @@ exports.createOrder = async (req, res) => {
       mobile: String(suppliedAddress.mobile || user.mobile || "").trim(),
       email: user.email,
       address: String(suppliedAddress.address || "").trim(),
+      pincode: deliveryPincode(suppliedAddress),
+      city: String(suppliedAddress.city || "").trim().slice(0, 120),
+      state: String(suppliedAddress.state || "").trim().slice(0, 120),
     };
     if (!deliveryAddress.name || !deliveryAddress.mobile || !deliveryAddress.address) {
       return res.status(400).json({
@@ -448,24 +608,28 @@ exports.createOrder = async (req, res) => {
     }
 
     // Server decides every price (offers + coupon + shipping)
-    const quote = await getCheckoutQuote(userId);
+    const quote = await getCheckoutQuote(userId, undefined, { pincode: deliveryAddress.pincode, requireServiceable: true });
     const orderAmount = quote.totalAmount;
     const amountInPaise = Math.round(orderAmount * 100);
 
-    if (amountInPaise < 100) {
+    if (!Number.isSafeInteger(amountInPaise) || amountInPaise < (storeCredit ? 1 : 100)) {
       return res.status(400).json({ status: false, message: "Order amount is too low to process." });
     }
 
-    const orderProducts = quote.lines.map(({ product, quantity, unitPrice, pricing }) => ({
+    const { source, perLine } = await getCheckoutAttribution(userId, quote.lines);
+    const orderProducts = quote.lines.map(({ item, product, variant, quantity, unitPrice, pricing }) => ({
+      aiAttributions: perLine.get(String(item._id)),
       productid: product._id,
+      variantId: variant.variantId || null,
+      sku: variant.sku || product.sku || "",
       category: product.category || "",
       productname: product.productname || "Product",
       productimages: product.productimages || [],
       productdetails: [{
-        price: Number(product.sellingPrice || product.price || 0),
+        price: pricing.price,
         gstPrice: Number(product.gst_price || 0),
-        size: product.size || "",
-        shade: product.shade || "",
+        size: variant.size,
+        shade: variant.shade,
         quantity,
         discount_price: unitPrice,
         offerName: pricing?.offerName || "",
@@ -475,7 +639,14 @@ exports.createOrder = async (req, res) => {
     }));
 
     const checkoutSnapshot = {
+      allocateStock: true,
       product: orderProducts,
+      purchaseSource: source,
+      cartItems: quote.lines.map(({ item, quantity }) => ({
+        lineId: item._id,
+        quantity,
+        aiAttributions: item.aiAttributions || [],
+      })),
       delivery_Address: deliveryAddress,
       subtotal: quote.subtotal,
       offerDiscount: quote.offerDiscount,
@@ -487,16 +658,28 @@ exports.createOrder = async (req, res) => {
       couponDiscountAmount: quote.discountAmount,
       promoCode: quote.promoCode,
       couponId: quote.coupon?._id || null,
+      couponUpdatedAt: quote.coupon?.updatedAt,
       couponType: quote.coupon?.type || quote.couponDiscountType,
       totalAmount: quote.totalAmount,
     };
 
-    const invoiceId = `INV-${Date.now()}`;
+    const invoiceId = `INV-${Date.now()}-${crypto.randomBytes(6).toString("hex")}`;
+
+    if (creditOrderId) {
+      const { order, created } = await payWithStoreCredit({
+        userId, invoiceId, orderId: creditOrderId, checkoutSnapshot, amountInPaise,
+        cartId: quote.cart._id, cartVersion: quote.cart.__v,
+      });
+      if (created) notifyOrder("ORDER_CONFIRMED", order).catch(() => {});
+      return res.status(created ? 201 : 200).json({
+        success: true, message: "Order paid with store credit.", data: { paidWithStoreCredit: true, order },
+      });
+    }
 
     const razorpayOrder = await razorpay.orders.create({
       amount: amountInPaise,
       currency: "INR",
-      receipt: `receipt_${Date.now()}`,
+      receipt: invoiceId,
       notes: { userId: String(userId), invoiceId },
     });
 
@@ -515,6 +698,7 @@ exports.createOrder = async (req, res) => {
       message: "Payment order created successfully",
       data: {
         razorpayOrderId: razorpayOrder.id,
+        razorpayKeyId: process.env.RAZORPAY_KEY_ID,
         amount: razorpayOrder.amount,
         currency: razorpayOrder.currency,
         receipt: razorpayOrder.receipt,
@@ -533,7 +717,11 @@ exports.createOrder = async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("Create Order Error:", error);
+    if (creditOrderId && [400, 409, 11000].includes(error.status || error.code)) {
+      const existing = await Orders.findOne({ userid: userId, orderId: creditOrderId }).lean().catch(() => null);
+      if (existing) return res.json({ success: true, message: "Order already placed.", data: { paidWithStoreCredit: true, order: existing } });
+    }
+    if (!error.status) console.error("Create Order Error:", error);
     return res.status(error.status || 500).json({
       status: false,
       message: error.message || "Unable to create payment order",
@@ -652,49 +840,10 @@ exports.createOrder = async (req, res) => {
 
 exports.verifyPayment = async (req, res) => {
 	try {
-		const {
-			razorpay_order_id,
-			razorpay_payment_id,
-			razorpay_signature,
-			orderData,
-		} = req.body.data || {};
-
-
-		if (
-			!razorpay_order_id ||
-			!razorpay_payment_id ||
-			!razorpay_signature ||
-			!orderData
-		) {
-			return res.status(400).json({
-				success: false,
-				message: "Payment details and order data are required",
-			});
-		}
-
-		if (
-			!Array.isArray(orderData.product) ||
-			orderData.product.length === 0
-		) {
-			return res.status(400).json({
-				success: false,
-				message: "Order products are required",
-			});
-		}
-
-		if (
-			!orderData.delivery_Address ||
-			!orderData.delivery_Address.name ||
-			!orderData.delivery_Address.mobile ||
-			!orderData.delivery_Address.address
-		) {
-			return res.status(400).json({
-				success: false,
-				message: "Valid delivery address is required",
-			});
-		}
-
-
+    const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body?.data || req.body || {};
+    if ([razorpay_order_id, razorpay_payment_id, razorpay_signature].some((value) => typeof value !== "string" || !value)) {
+      return res.status(400).json({ success: false, message: "Payment details are required." });
+    }
 
 		const existingPayment = await PaymentDetail.findOne({
 			orderId: razorpay_order_id,
@@ -707,34 +856,10 @@ exports.verifyPayment = async (req, res) => {
 				message: "Payment record not found",
 			});
 		}
-		const checkoutData = existingPayment.responseData?.checkout || orderData;
-
-
-
-		const existingOrder = await Orders.findOne({
-			orderId: razorpay_order_id,
-		});
-
-		if (existingOrder) {
-			return res.status(200).json({
-				success: true,
-				message: "Order already created successfully",
-				data: {
-					order: existingOrder,
-					payment: existingPayment,
-				},
-			});
-		}
-
-		if (
-			existingPayment.status &&
-			existingPayment.status.toUpperCase() === "SUCCESS"
-		) {
-			return res.status(409).json({
-				success: false,
-				message: "Payment is successful but order record is missing. Please contact support.",
-			});
-		}
+		const checkoutData = existingPayment.responseData?.checkout;
+        if (!checkoutData) {
+            return res.status(409).json({ success: false, message: "Checkout details are missing. Please contact support." });
+        }
 
 
 
@@ -795,6 +920,36 @@ exports.verifyPayment = async (req, res) => {
 
 
 
+		const existingOrder = await Orders.findOne({
+			orderId: razorpay_order_id,
+		});
+
+		if (existingOrder) {
+      if (checkoutData.cartItems && existingPayment.status === "SUCCESS") {
+        await removePurchasedItems(existingPayment.userId, razorpay_order_id, checkoutData);
+      }
+			return res.status(200).json({
+				success: true,
+				message: "Order already created successfully",
+				data: {
+					order: existingOrder,
+					payment: existingPayment,
+				},
+			});
+		}
+
+		if (
+			existingPayment.status &&
+			existingPayment.status.toUpperCase() === "SUCCESS"
+		) {
+			return res.status(409).json({
+				success: false,
+				message: "Payment is successful but order record is missing. Please contact support.",
+			});
+		}
+
+
+
 		const payment = await razorpay.payments.fetch(
 			razorpay_payment_id
 		);
@@ -833,127 +988,45 @@ exports.verifyPayment = async (req, res) => {
 
 		const invoiceId = existingPayment.invoiceId;
 
-		const newOrder = await Orders.create({
-			userid: existingPayment.userId,
+    const writeOrder = (session) => writePaidOrder({
+      existingPayment, checkoutData, payment: { id: razorpay_payment_id, signature: razorpay_signature, method: payment.method },
+    }, session);
 
-			orderId: razorpay_order_id,
+    let result;
+    if (checkoutData.allocateStock) {
+      result = await mongoose.connection.transaction(writeOrder);
+    } else {
+      result = await writeOrder();
+    }
+    const { order: newOrder, delivery, created } = result;
+    if (created) notifyOrder("ORDER_CONFIRMED", newOrder).catch(() => {});
 
-			invoiceId,
+    if (created && checkoutData.couponId) {
+      try {
+        await CouponUsage.create({
+          couponId: checkoutData.couponId,
+          userId: res.locals.user_id,
+          orderId: newOrder._id,
+          orderNumber: invoiceId,
+          discountAmount: Number(checkoutData.couponDiscountAmount) || 0,
+        });
+        await Coupon.findByIdAndUpdate(checkoutData.couponId, { $inc: { usedCount: 1 } });
+      } catch (error) {
+        console.error("Coupon usage recording failed:", error.message);
+      }
+    }
 
-			paymentDetailId: existingPayment._id,
-
-			product: checkoutData.product,
-
-			delivery_Address: checkoutData.delivery_Address,
-
-			productStatus: "Confirmed",
-
-			orderStatus: "CONFIRMED",
-
-			paymentStatus: "PAID",
-
-			paymentMethod: payment.method || "RAZORPAY",
-
-			shippingCharge: Number(checkoutData.shippingCharge) || 0,
-
-			gstPercentage: Number(checkoutData.gstPercentage) || 0,
-
-			totalDiscount: Number(checkoutData.totalDiscount) || 0,
-
-			amount: Number(existingPayment.amount),
-
-			barcode: `BC-${razorpay_order_id}`,
-
-			couponDiscount: Number(checkoutData.couponDiscount) || 0,
-
-			couponDiscountAmount:
-				Number(checkoutData.couponDiscountAmount) || 0,
-
-			promoCode: checkoutData.promoCode || "",
-
-			orderdate: new Date(),
-
-			deliveryDate: null,
-
-			deliveryStatus: "Processing",
-
-			source: "WEBSITE",
-
-			subtotal: Number(checkoutData.subtotal) || 0,
-
-			taxAmount: Number(checkoutData.taxAmount) || 0,
-
-			statusHistory: [
-				{
-					status: "CONFIRMED",
-					comment: "Payment verified and order placed successfully",
-					changedBy: existingPayment.userId,
-					changedAt: new Date(),
-				},
-			],
-		});
-
-		if (checkoutData.couponId) {
-			try {
-				await CouponUsage.create({
-					couponId: checkoutData.couponId,
-					userId: res.locals.user_id,
-					orderId: newOrder._id,
-					orderNumber: invoiceId,
-					discountAmount: Number(checkoutData.couponDiscountAmount) || 0,
-				});
-				await Coupon.findByIdAndUpdate(checkoutData.couponId, { $inc: { usedCount: 1 } });
-			} catch (couponUsageError) {
-				console.error("COUPON USAGE RECORD ERROR:", couponUsageError);
-			}
-		}
-
-
-
-		let delivery = await Delivery.findOne({
-			orderId: razorpay_order_id,
-		});
-
-		if (!delivery) {
-			delivery = await Delivery.create({
-				orderId: razorpay_order_id,
-
-				userid: existingPayment.userId,
-
-				deliveryStatus: "Ordered",
-
-				statusHistory: [
-					{
-						deliveryStatus: "Ordered",
-						message: "Your order has been placed successfully",
-					},
-				],
-			});
-		}
-
-
-
-		existingPayment.paymentId = razorpay_payment_id;
-
-		existingPayment.signature = razorpay_signature;
-
-		existingPayment.status = "SUCCESS";
-
-		existingPayment.invoice = invoiceId;
-
-		existingPayment.barcode = newOrder.barcode;
-
-		await existingPayment.save();
-		await Cart.updateOne(
-			{ userid: res.locals.user_id },
-			{ $set: { product: [], promoCode: "", CouponDiscount: 0 } }
-		);
+    try {
+      await removePurchasedItems(existingPayment.userId, razorpay_order_id, checkoutData);
+    } catch (error) {
+      console.error("Verified order cart cleanup failed:", error.message);
+    }
 
 
 
 		return res.status(200).json({
 			success: true,
-			message: "Payment verified and order created successfully",
+			message: newOrder.stockStatus === "REVIEW" ? "Payment received. Your order is awaiting stock review." : "Payment verified and order created successfully",
 
 			data: {
 				order: newOrder,
@@ -973,56 +1046,14 @@ exports.verifyPayment = async (req, res) => {
 };
 
 exports.pastOrder = async (req, res) => {
-	try {
-		const { userid } = req.body?.data || req.body || {};
-
-
-		if (!userid) {
-			return res.status(400).json({
-				success: false,
-				message: "User ID is required"
-			});
-		}
-
-		if (!mongoose.Types.ObjectId.isValid(userid)) {
-			return res.status(400).json({
-				success: false,
-				message: "Invalid User ID"
-			});
-		}
-
-		const orders = await Orders.find({
-			userid: userid
-		})
-			.sort({ orderdate: -1 })
-			.lean();
-
-
-		console.log('orders', orders)
-
-
-		if (!orders.length) {
-			return res.status(200).json({
-				success: true,
-				message: "No past orders found",
-				orderList: []
-			});
-		}
-
-		return res.status(200).json({
-			success: true,
-			message: "Past orders fetched successfully",
-			orderList: orders
-		});
-
-	} catch (error) {
-		console.log("Past Order Error:", error);
-
-		return res.status(500).json({
-			success: false,
-			message: "Unable to fetch past orders"
-		});
-	}
+  try {
+    const orderList = await Orders.find({ userid: res.locals.user_id })
+      .sort({ orderdate: -1 }).lean();
+    return res.json({ success: true, orderList });
+  } catch (error) {
+    console.error("Past Order Error:", error);
+    return res.status(500).json({ success: false, message: "Unable to fetch past orders" });
+  }
 };
 
 
@@ -1157,7 +1188,7 @@ exports.getDeliveryByOrderId = async (req, res) => {
 
 		const { orderId } = req.params;
 
-		const delivery = await Delivery.findOne({ orderId })
+		const delivery = await Delivery.findOne({ orderId, userid: res.locals.user_id })
 
 		if (!delivery) {
 			return res.status(404).json({
@@ -1188,10 +1219,10 @@ exports.getUserDeliveries = async (req, res) => {
 	try {
 		const { userid } = req.params;
 
-		if (!mongoose.Types.ObjectId.isValid(userid)) {
-			return res.status(400).json({
+		if (String(res.locals.user_id) !== userid) {
+			return res.status(404).json({
 				success: false,
-				message: "Invalid User ID"
+				message: "Delivery details not found"
 			});
 		}
 
@@ -1364,7 +1395,7 @@ exports.getDeliveryHistory = async (req, res) => {
 	try {
 		const { orderId } = req.params;
 
-		const delivery = await Delivery.findOne({ orderId })
+		const delivery = await Delivery.findOne({ orderId, userid: res.locals.user_id })
 			.select("orderId deliveryStatus statusHistory")
 			.lean();
 
@@ -1423,237 +1454,109 @@ exports.deleteDelivery = async (req, res) => {
 
 
 exports.returnOrders = async (req, res) => {
-	try {
-		const body = req.body?.data || req.body;
-		const { orderId, items, reason, description } = body;
+  try {
+    // JSON body, or multipart with a "data" JSON field plus "photos" files.
+    let body = req.body?.data || req.body || {};
+    if (typeof body === "string") {
+      try { body = JSON.parse(body); } catch { return res.status(400).json({ status: false, message: "Invalid return request." }); }
+    }
+    const { orderId, items, reason, description, unopened } = body;
+    const policy = await returnPolicy();
+    if (policy.requireUnopened && !FAULT_REASONS.includes(reason) && unopened !== true) {
+      return res.status(400).json({ status: false, message: "Only unopened products can be returned for this reason. Confirm the product is unopened." });
+    }
+    if (typeof orderId !== "string" || !mongoose.isValidObjectId(orderId) ||
+        !Array.isArray(items) || !items.length || items.length > 100 || !ALLOWED_REASONS.includes(reason)) {
+      return res.status(400).json({ status: false, message: "Provide a valid order, return items and reason." });
+    }
 
-		if (!orderId || !Array.isArray(items) || items.length === 0 || !reason) {
-			return res.status(400).json({
-				status: false,
-				message: "orderId, items and reason are required",
-			});
-		}
+    const createdReturn = await mongoose.connection.transaction(async (session) => {
+      const order = await Orders.findOne({ _id: orderId, userid: res.locals.user_id }).session(session);
+      if (!order) throw returnError(404, "Order not found");
+      if (String(order.deliveryStatus).toLowerCase() !== "delivered") {
+        throw returnError(400, "Only delivered orders can be returned");
+      }
+      const deliveredAt = order.deliveredAt || order.deliveryDate;
+      if (!deliveredAt || Date.now() - deliveredAt.getTime() > policy.windowDays * 86400000) {
+        throw returnError(400, `Returns must be requested within ${policy.windowDays} days of delivery.`);
+      }
 
-		const GetOrder = await Orders.findById(orderId);
+      // Serialize simultaneous requests before counting the units already requested.
+      await Orders.updateOne({ _id: order._id }, { $inc: { returnRequestRevision: 1 } }, { session });
+      const previousReturns = await Return.find({ orderId: order._id, status: { $ne: "REJECTED" } })
+        .select("items").session(session).lean();
+      const reserved = new Map();
+      for (const previous of previousReturns) {
+        for (const item of previous.items) {
+          const key = lineKey(item.productId, item.size, item.shade, item.variantId);
+          reserved.set(key, (reserved.get(key) || 0) + item.quantity);
+        }
+      }
 
-		if (!GetOrder) {
-			return res.status(404).json({
-				status: false,
-				message: "Order not found",
-			});
-		}
+      const orderLines = order.product.flatMap((product) => product.productdetails.map((detail) => ({ product, detail })));
+      const values = returnValues(order, orderLines);
+      const returnItems = items.map((item) => {
+        const quantity = Number(item?.quantity);
+        if (!Number.isSafeInteger(quantity) || quantity < 1) throw returnError(400, "Enter a valid return quantity.");
+        const matches = orderLines.filter(({ product, detail }) =>
+          String(product.productid) === item.productId &&
+          (!item.variantId || String(product.variantId) === item.variantId) &&
+          (detail.size || "") === (item.size || "") && (detail.shade || "") === (item.shade || "")
+        );
+        if (matches.length !== 1) throw returnError(400, "Select a specific item from this order.");
+        const [{ product, detail }] = matches;
+        const key = lineKey(product.productid, detail.size, detail.shade, product.variantId);
+        const previouslyReturned = reserved.get(key) || 0;
+        const remaining = detail.quantity - previouslyReturned;
+        if (quantity > remaining) {
+          throw returnError(400, remaining > 0
+            ? `Only ${remaining} of ${product.productname} can still be returned.`
+            : `${product.productname} has already been requested for return.`);
+        }
+        reserved.set(key, previouslyReturned + quantity);
+        const linePaise = values[orderLines.indexOf(matches[0])];
+        const refundPaise = Math.floor(linePaise * (previouslyReturned + quantity) / detail.quantity) -
+          Math.floor(linePaise * previouslyReturned / detail.quantity);
+        return {
+          productId: product.productid, productName: product.productname, variantId: product.variantId || null,
+          size: detail.size || "", shade: detail.shade || "", quantity,
+          unitPrice: Math.round(refundPaise / quantity) / 100, returnAmount: refundPaise / 100,
+          isOpened: unopened !== true,
+        };
+      });
 
-		if (String(GetOrder.deliveryStatus).toLowerCase() !== "delivered") {
-			return res.status(400).json({
-				status: false,
-				message: "Only delivered orders can be returned",
-			});
-		}
+      const [created] = await Return.create([{
+        returnId: generateReturnId(),
+        orderId: order._id,
+        orderNumber: order.orderId,
+        userid: order.userid,
+        items: returnItems,
+        reason,
+        description: typeof description === "string" ? description.trim() : "",
+        eligibility: { eligible: true, reason: `Delivered and within the ${policy.windowDays}-day return window${
+          unopened === true ? "; customer confirmed unopened" : FAULT_REASONS.includes(reason) ? "; reported product fault" : ""}` },
+        status: "REQUESTED",
+        timeline: [{ status: "REQUESTED", message: "Return requested by customer" }],
+      }], { session });
+      return created;
+    });
 
-
-		return res.status(200).json({
-			status: true,
-			message: "Return request submitted successfully",
-		});
-	} catch (error) {
-		return res.status(500).json({
-			status: false,
-			message: error.message,
-		});
-	}
-};
-
-exports.returnOrders = async (req, res) => {
-	try {
-		const body = req.body?.data || req.body;
-		const { orderId, items, reason, description } = body;
-
-		if (!orderId || !Array.isArray(items) || items.length === 0 || !reason) {
-			return res.status(400).json({
-				status: false,
-				message: "orderId, items and reason are required",
-			});
-		}
-
-		if (!mongoose.Types.ObjectId.isValid(orderId)) {
-			return res.status(400).json({
-				status: false,
-				message: "Invalid order id",
-			});
-		}
-
-		if (!ALLOWED_REASONS.includes(reason)) {
-			return res.status(400).json({
-				status: false,
-				message: "Invalid return reason",
-			});
-		}
-
-		const order = await Orders.findById(orderId);
-
-		if (!order) {
-			return res.status(404).json({
-				status: false,
-				message: "Order not found",
-			});
-		}
-
-		const loggedInUserId = req.user?._id || req.user?.id;
-		if (loggedInUserId && String(order.userid) !== String(loggedInUserId)) {
-			return res.status(403).json({
-				status: false,
-				message: "You cannot return this order",
-			});
-		}
-
-		if (String(order.deliveryStatus).toLowerCase() !== "delivered") {
-			return res.status(400).json({
-				status: false,
-				message: "Only delivered orders can be returned",
-			});
-		}
-
-
-		const deliveredAt = order.deliveredAt || order.deliveryDate;
-
-		if (deliveredAt) {
-			const daysSinceDelivery =
-				(Date.now() - new Date(deliveredAt).getTime()) / (1000 * 60 * 60 * 24);
-
-			if (daysSinceDelivery > RETURN_WINDOW_DAYS) {
-				return res.status(400).json({
-					status: false,
-					message: `Return window of ${RETURN_WINDOW_DAYS} days has expired`,
-				});
-			}
-		}
-
-
-		const previousReturns = await Return.find({
-			orderId: order._id,
-			status: { $ne: "REJECTED" },
-		}).lean();
-
-		const alreadyReturned = {};
-
-		previousReturns.forEach((ret) => {
-			(ret.items || []).forEach((it) => {
-				const key = lineKey(it.productId, it.size, it.shade);
-				alreadyReturned[key] = (alreadyReturned[key] || 0) + it.quantity;
-			});
-		});
-
-
-		const returnItems = [];
-		const requestedInThisCall = {};
-
-		for (const item of items) {
-			const quantity = Number(item.quantity);
-
-			if (!Number.isInteger(quantity) || quantity < 1) {
-				return res.status(400).json({
-					status: false,
-					message: `Invalid quantity for ${item.productName || "product"}`,
-				});
-			}
-
-			let orderedProduct = null;
-			let orderedDetail = null;
-
-			for (const p of order.product || []) {
-				if (String(p.productid) !== String(item.productId)) continue;
-
-				const detail = (p.productdetails || []).find(
-					(d) =>
-						(d.size || "") === (item.size || "") &&
-						(d.shade || "") === (item.shade || "")
-				);
-
-				if (detail) {
-					orderedProduct = p;
-					orderedDetail = detail;
-					break;
-				}
-			}
-
-			if (!orderedProduct || !orderedDetail) {
-				return res.status(400).json({
-					status: false,
-					message: `${item.productName || "Product"} was not found in this order`,
-				});
-			}
-
-			const key = lineKey(item.productId, item.size, item.shade);
-
-			const used =
-				(alreadyReturned[key] || 0) + (requestedInThisCall[key] || 0);
-
-			const available = orderedDetail.quantity - used;
-
-			if (quantity > available) {
-				return res.status(400).json({
-					status: false,
-					message:
-						available > 0
-							? `Only ${available} of ${orderedProduct.productname} can still be returned`
-							: `${orderedProduct.productname} has already been requested for return`,
-				});
-			}
-
-			requestedInThisCall[key] = (requestedInThisCall[key] || 0) + quantity;
-
-			const unitPrice = Number(orderedDetail.price || 0);
-
-			returnItems.push({
-				productId: orderedProduct.productid,
-				productName: orderedProduct.productname,
-				variantId: orderedProduct.variantId || null,
-				size: orderedDetail.size || "",
-				shade: orderedDetail.shade || "",
-				quantity,
-				unitPrice,
-				returnAmount: unitPrice * quantity,
-			});
-		}
-
-		const createdReturn = await Return.create({
-			returnId: generateReturnId(),
-			orderId: order._id,
-			orderNumber: order.orderId,
-			userid: order.userid,
-			items: returnItems,
-			reason,
-			description: String(description || "").trim(),
-
-			eligibility: {
-				eligible: true,
-				reason: "Order delivered and within return window",
-				checkedAt: new Date(),
-			},
-
-			status: "REQUESTED",
-
-			timeline: [
-				{
-					status: "REQUESTED",
-					message: "Return requested by customer",
-					changedBy: null,
-					changedAt: new Date(),
-				},
-			],
-		});
-
-		return res.status(201).json({
-			status: true,
-			message: "Return request submitted successfully",
-			data: createdReturn,
-		});
-	} catch (error) {
-		console.error("returnOrders error:", error);
-
-		return res.status(500).json({
-			status: false,
-			message: error.message,
-		});
-	}
+    let photoNote = "";
+    if (req.files?.length) {
+      try {
+        createdReturn.customerPhotos = await uploadReturnPhotos(req.files, createdReturn.returnId);
+        await Return.updateOne({ _id: createdReturn._id }, { $set: { customerPhotos: createdReturn.customerPhotos } });
+      } catch (error) {
+        console.error("Return photo upload failed:", error.message);
+        photoNote = " Your photos could not be uploaded; our team may ask for them.";
+      }
+    }
+    return res.status(201).json({
+      status: true, message: "Return request submitted successfully." + photoNote, data: createdReturn,
+    });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ status: false, message: error.message });
+    console.error("returnOrders error:", error);
+    return res.status(500).json({ status: false, message: "Failed to submit return request." });
+  }
 };

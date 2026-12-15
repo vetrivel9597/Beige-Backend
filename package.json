@@ -3,11 +3,13 @@
   "version": "0.0.0",
   "private": true,
   "scripts": {
-    "start": "npm run build:client && nodemon ./bin/www",
-    "build:client": "npm --prefix ../Frontend/Beige run build"
+    "start": "node ./bin/www",
+    "dev": "nodemon ./bin/www",
+    "build:client": "npm --prefix ../Beige run build"
   },
   "dependencies": {
     "@ffprobe-installer/ffprobe": "^2.1.2",
+    "@redis/client": "^6.4.0",
     "bcryptjs": "^3.0.3",
     "bootstrap": "^5.3.3",
     "bwip-js": "^4.5.1",
@@ -45,6 +47,7 @@
     "nodemailer-express-handlebars": "^6.1.2",
     "nodemon": "^3.1.4",
     "openai": "^6.49.0",
+    "otpauth": "9.4.1",
     "pdf-lib": "^1.17.1",
     "pdfkit": "^0.15.0",
     "razorpay": "^2.9.4",

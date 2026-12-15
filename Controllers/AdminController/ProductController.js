@@ -1,6 +1,10 @@
 
 const mongoose = require("mongoose");
 const ProductModel = require("../../models/Product");
+const CategoryModel = require("../../models/Category");
+const PRODUCT_STATUS = { DRAFT: 0, ACTIVE: 1, ARCHIVED: 2 };
+const productSlug = (name, sku) => [name, sku].map((part) => String(part).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""))
+  .filter(Boolean).join("-");
 
 const STATUS_VALUES = ["ACTIVE", "DRAFT", "ARCHIVED"];
 const TYPE_VALUES = ["SKIN_CARE", "BEAUTY"];
@@ -270,6 +274,8 @@ exports.bulkUpdateStatus = async (req, res) => {
       {
         $set: {
           status,
+          // updateMany skips the model's sync hook, so keep the store's flag in step here.
+          productStatus: PRODUCT_STATUS[status],
           updatedAt: new Date(),
         },
       }
@@ -388,13 +394,18 @@ exports.bulkImport = async (req, res) => {
       });
     }
 
-    const categories = await getCategoryList();
+    // Match against the category list itself, so categories with no products yet can be used.
+    const categories = [
+      ...(await getCategoryList()),
+      ...(await CategoryModel.find().select("name categoryName slug").lean())
+        .map((item) => ({ _id: item._id, name: item.name || item.categoryName || "", slug: item.slug || "" })),
+    ];
     const categoryMap = new Map();
 
     categories.forEach((item) => {
-      categoryMap.set(String(item._id).toLowerCase(), item);
-      categoryMap.set(item.name.toLowerCase(), item);
-      categoryMap.set(item.slug.toLowerCase(), item);
+      for (const key of [item._id, item.name, item.slug]) {
+        if (key) categoryMap.set(String(key).toLowerCase(), item);
+      }
     });
 
     const seenSkus = new Set();
@@ -445,10 +456,18 @@ exports.bulkImport = async (req, res) => {
         continue;
       }
 
+      // Same fields as a single create: productStatus is what the store shows, and the slug
+      // includes the SKU so products with the same name get different page addresses.
+      const slug = productSlug(name, sku);
       documents.push({
         productname: name,
+        name,
         sku,
-        slug: name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
+        slug,
+        pagelink: slug,
+        productStatus: PRODUCT_STATUS[status],
+        type,
+        stock,
         category: category.name,
         categoryId: mongoose.Types.ObjectId.isValid(category._id)
           ? category._id

@@ -1,11 +1,18 @@
+const { createShiprocketShipment, pendingShipmentMs } = require("../../services/shiprocket");
+const { planOrderStock, applyOrderStock, recordAllocations } = require("../../services/orderStock");
 const mongoose = require("mongoose");
+const { cancelOrder: cancelOrderService, refundCancelledOrder, markReturnedToOrigin } = require("../../services/orderCancellation");
+const { notifyOrder } = require("../../services/customerNotify");
 const Order = require("../../models/Orders");
 const PaymentDetail = require("../../models/payment-details");
 
 const fs = require("fs");
+const crypto = require("crypto");
 const path = require("path");
 const PDFDocument = require("pdfkit");
 const DOC_DIR = path.join(__dirname, "../../public/invoices");
+const PACKABLE = ["CONFIRMED", "PROCESSING"];
+const SHIPPABLE = ["CONFIRMED", "PROCESSING", "PACKED"];
 
 const COMPANY = {
   name: process.env.COMPANY_NAME || "NEWME",
@@ -127,6 +134,7 @@ const updateOrderStatus = async ({
   status,
   comment,
   extraUpdates = {},
+  allowedFrom,
 }) => {
   try {
     if (!isValidId(id)) {
@@ -145,6 +153,15 @@ const updateOrderStatus = async ({
 
     if (order.orderStatus === "DELIVERED") {
       return sendError(res, 400, "Order is already delivered");
+    }
+
+    if (order.stockStatus === "REVIEW") {
+      return sendError(res, 409, "Resolve the stock review before processing this order.");
+    }
+
+    // Statuses only move forward: a shipped order cannot go back to confirmed or packed.
+    if (allowedFrom && !allowedFrom.includes(order.orderStatus)) {
+      return sendError(res, 400, `A ${String(order.orderStatus).toLowerCase().replaceAll("_", " ")} order cannot be marked ${status.toLowerCase()}.`);
     }
 
     order.orderStatus = status;
@@ -189,6 +206,7 @@ exports.getOrders = async (req, res) => {
       status = "",
       paymentStatus = "",
       paymentMethod = "",
+      purchaseSource = "",
       startDate = "",
       endDate = "",
     } = req.query;
@@ -204,6 +222,12 @@ exports.getOrders = async (req, res) => {
 
 
     const baseFilter = {};
+    if (purchaseSource) {
+      if (!["DIRECT", "SKIN_AI", "LOOK_AI", "MIXED"].includes(purchaseSource)) {
+        return sendError(res, 400, "Invalid purchase source");
+      }
+      baseFilter.purchaseSource = purchaseSource === "DIRECT" ? { $in: ["DIRECT", null] } : purchaseSource;
+    }
 
     if (startDate || endDate) {
       baseFilter.orderdate = {};
@@ -497,6 +521,8 @@ exports.getOrders = async (req, res) => {
           internalNotes: 1,
           statusHistory: 1,
           source: 1,
+          purchaseSource: 1,
+          stockStatus: 1,
           cancelReason: 1,
           refundAmount: 1,
           invoice: 1,
@@ -537,7 +563,7 @@ exports.getOrders = async (req, res) => {
                 {
                   $in: [
                     "$orderStatus",
-                    ["CONFIRMED", "PROCESSING", "PACKED", "SHIPPED"],
+                    ["CONFIRMED", "PROCESSING", "PACKED", "SHIPPED", "OUT_FOR_DELIVERY"],
                   ],
                 },
                 1,
@@ -761,11 +787,47 @@ exports.getOrder = async (req, res) => {
 
 
 exports.confirmOrder = async (req, res) => {
+  const { id } = req.params;
+  if (!isValidId(id)) return sendError(res, 400, "Invalid order ID");
+  try {
+    if (await Order.exists({ _id: id, stockStatus: "REVIEW" })) {
+      const result = await mongoose.connection.transaction(async (session) => {
+        const order = await Order.findOne({
+          _id: id, stockStatus: "REVIEW", paymentStatus: "PAID", orderStatus: "PENDING",
+        }).session(session);
+        if (!order) return "changed";
+        const allocations = await planOrderStock(order.product, session);
+        if (!allocations) return "unavailable";
+        await applyOrderStock(allocations, order.orderId, session);
+        order.set({
+          stockStatus: "ALLOCATED",
+          stockAllocations: recordAllocations(allocations),
+          orderStatus: "CONFIRMED",
+          productStatus: "Confirmed",
+          deliveryStatus: "Processing",
+        });
+        order.statusHistory.push({
+          status: "CONFIRMED", comment: "Stock allocated after review.",
+          changedBy: getAdminId(req), changedAt: new Date(),
+        });
+        await order.save({ session });
+        return "confirmed";
+      });
+      if (result !== "confirmed") {
+        return sendError(res, 409, result === "unavailable" ? "Stock is still unavailable." : "This order changed. Refresh and try again.");
+      }
+      return res.json({ status: true, message: "Stock allocated and order confirmed.", data: { order: await getOrderById(id) } });
+    }
+  } catch (error) {
+    console.error("Stock review confirmation failed:", error.message);
+    return sendError(res, 500, "Unable to confirm stock.");
+  }
   return updateOrderStatus({
     req,
     res,
     id: req.params.id,
     status: "CONFIRMED",
+    allowedFrom: ["PENDING"],
     comment: req.body?.comment || "Order confirmed by admin",
   });
 };
@@ -777,6 +839,7 @@ exports.packOrder = async (req, res) => {
     res,
     id: req.params.id,
     status: "PACKED",
+    allowedFrom: PACKABLE,
     comment: req.body?.comment || "Order packed by admin",
   });
 };
@@ -784,6 +847,13 @@ exports.packOrder = async (req, res) => {
 
 exports.createShipment = async (req, res) => {
   try {
+    if (!isValidId(req.params.id)) return sendError(res, 400, "Invalid order ID");
+    if (req.body?.mode === "shiprocket") {
+      const order = await createShiprocketShipment(req.params.id, req.body, getAdminId(req));
+      notifyOrder("SHIPPED", order).catch(() => {});
+      return res.json({ status: true, message: "Shiprocket assigned the tracking number.",
+        data: { order: await getOrderById(order._id) } });
+    }
     const {
       courierName,
       trackingNumber,
@@ -809,7 +879,12 @@ exports.createShipment = async (req, res) => {
       return sendError(res, 404, "Order not found");
     }
 
-    if (["CANCELLED", "DELIVERED"].includes(order.orderStatus)) {
+    if (order.shiprocketClaimedAt && Date.now() - order.shiprocketClaimedAt.getTime() < pendingShipmentMs) {
+      return sendError(res, 409, "Shiprocket is processing this shipment.");
+    }
+
+    // An existing shipment may still be corrected while the order is in transit.
+    if (![...SHIPPABLE, "SHIPPED", "OUT_FOR_DELIVERY"].includes(order.orderStatus) && order.orderStatus !== "PENDING") {
       return sendError(
         res,
         400,
@@ -843,18 +918,22 @@ exports.createShipment = async (req, res) => {
     order.trackingUrl = trackingUrl || "";
     order.shippedAt = shippedAt;
 
-    order.orderStatus = "SHIPPED";
-    order.productStatus = "SHIPPED";
-    order.deliveryStatus = "SHIPPED";
+    const firstShipment = SHIPPABLE.includes(order.orderStatus);
+    if (firstShipment) {
+      order.orderStatus = "SHIPPED";
+      order.productStatus = "SHIPPED";
+      order.deliveryStatus = "SHIPPED";
+    }
 
     order.statusHistory.push({
-      status: "SHIPPED",
-      comment: `Shipment created through ${courierName}`,
+      status: order.orderStatus,
+      comment: firstShipment ? `Shipment created through ${courierName}` : `Shipment details updated (${courierName})`,
       changedBy: getAdminId(req),
       changedAt: shippedAt,
     });
 
     await order.save();
+    if (firstShipment) notifyOrder("SHIPPED", order).catch(() => {});
 
     const updatedOrder = await getOrderById(order._id);
 
@@ -866,6 +945,7 @@ exports.createShipment = async (req, res) => {
       },
     });
   } catch (error) {
+    if (error.status) return sendError(res, error.status, error.message);
     console.error("Create shipment error:", error);
 
     return sendError(res, 500, "Failed to create shipment");
@@ -885,7 +965,7 @@ exports.deliverOrder = async (req, res) => {
       return sendError(res, 404, "Order not found");
     }
 
-    if (order.orderStatus !== "SHIPPED") {
+    if (!["SHIPPED", "OUT_FOR_DELIVERY"].includes(order.orderStatus)) {
       return sendError(
         res,
         400,
@@ -913,6 +993,7 @@ exports.deliverOrder = async (req, res) => {
     });
 
     await order.save();
+    notifyOrder("DELIVERED", order).catch(() => {});
 
     const updatedOrder = await getOrderById(order._id);
 
@@ -934,56 +1015,85 @@ exports.deliverOrder = async (req, res) => {
 
 exports.cancelOrder = async (req, res) => {
   try {
-    const { reason } = req.body;
-
-    if (!isValidId(req.params.id)) {
-      return sendError(res, 400, "Invalid order ID");
-    }
-
-    const order = await Order.findById(req.params.id);
-
-    if (!order) {
-      return sendError(res, 404, "Order not found");
-    }
-
-    if (["CANCELLED", "DELIVERED"].includes(order.orderStatus)) {
-      return sendError(
-        res,
-        400,
-        "This order cannot be cancelled"
-      );
-    }
-
-    const cancelledAt = new Date();
-
-    order.orderStatus = "CANCELLED";
-    order.productStatus = "CANCELLED";
-    order.deliveryStatus = "CANCELLED";
-    order.cancelReason = reason || "Cancelled by admin";
-    order.cancelledAt = cancelledAt;
-
-    order.statusHistory.push({
-      status: "CANCELLED",
-      comment: order.cancelReason,
-      changedBy: getAdminId(req),
-      changedAt: cancelledAt,
+    // Puts stock back and refunds paid online orders (Admin spec 3.1).
+    const { order, refund } = await cancelOrderService({
+      orderId: req.params.id, reason: req.body?.reason, actor: getAdminId(req),
     });
-
-    await order.save();
-
     const updatedOrder = await getOrderById(order._id);
-
+    const refundNote = !refund ? "" : refund.status === "FAILED"
+      ? ` The refund failed (${refund.error}); retry it from the order page.`
+      : ` A refund of ₹${refund.amount.toFixed(2)} has been ${refund.status === "SUCCESS" ? "completed" : "started"}.`;
     return res.status(200).json({
       status: true,
-      message: "Order cancelled successfully",
-      data: {
-        order: updatedOrder,
-      },
+      message: "Order cancelled successfully." + refundNote,
+      data: { order: updatedOrder, refund },
     });
   } catch (error) {
+    if (error.status) return sendError(res, error.status, error.message);
     console.error("Cancel order error:", error);
-
     return sendError(res, 500, "Failed to cancel order");
+  }
+};
+
+// Courier has the parcel on the last leg (Admin spec 3.1 statuses).
+exports.outForDelivery = async (req, res) => {
+  try {
+    if (!isValidId(req.params.id)) return sendError(res, 400, "Invalid order ID");
+    const now = new Date();
+    const order = await Order.findOneAndUpdate({ _id: req.params.id, orderStatus: "SHIPPED" }, {
+      $set: { orderStatus: "OUT_FOR_DELIVERY", productStatus: "OUT_FOR_DELIVERY", deliveryStatus: "OUT_FOR_DELIVERY" },
+      $push: { statusHistory: { status: "OUT_FOR_DELIVERY", comment: req.body?.comment || "Out for delivery", changedBy: getAdminId(req), changedAt: now } },
+    });
+    if (!order) return sendError(res, 400, "Only shipped orders can be marked out for delivery");
+    return res.json({ status: true, message: "Order marked out for delivery", data: { order: await getOrderById(order._id) } });
+  } catch (error) {
+    console.error("Out for delivery error:", error);
+    return sendError(res, 500, "Failed to update delivery status");
+  }
+};
+
+exports.returnToOrigin = async (req, res) => {
+  try {
+    const { order, refund } = await markReturnedToOrigin({ orderId: req.params.id, reason: req.body?.reason, actor: getAdminId(req) });
+    const refundNote = !refund ? "" : refund.status === "FAILED"
+      ? ` The refund failed (${refund.error}); retry it from the order page.`
+      : ` A refund of ₹${refund.amount.toFixed(2)} has been ${refund.status === "SUCCESS" ? "completed" : "started"}.`;
+    return res.json({ status: true, message: "Order marked as returned to origin; stock is back." + refundNote,
+      data: { order: await getOrderById(order._id), refund } });
+  } catch (error) {
+    if (error.status) return sendError(res, error.status, error.message);
+    console.error("RTO error:", error);
+    return sendError(res, 500, "Failed to mark the order as returned to origin");
+  }
+};
+
+// Sends the order confirmation email again (Admin spec 3.1 "resend confirmation").
+exports.resendConfirmation = async (req, res) => {
+  try {
+    if (!isValidId(req.params.id)) return sendError(res, 400, "Invalid order ID");
+    const order = await Order.findById(req.params.id).lean();
+    if (!order) return sendError(res, 404, "Order not found");
+    if (order.orderStatus === "CANCELLED") return sendError(res, 400, "This order is cancelled.");
+    const result = await notifyOrder("ORDER_CONFIRMED", order);
+    if (result.status !== "SENT") return sendError(res, result.status === "SKIPPED" ? 400 : 502, result.reason || "The email could not be sent.");
+    return res.json({ status: true, message: "Order confirmation sent again." });
+  } catch (error) {
+    console.error("Resend confirmation error:", error);
+    return sendError(res, 500, "Failed to resend the confirmation");
+  }
+};
+
+// Retries the refund of a cancelled paid order after a failure.
+exports.retryCancelRefund = async (req, res) => {
+  try {
+    if (!isValidId(req.params.id)) return sendError(res, 400, "Invalid order ID");
+    const refund = await refundCancelledOrder(req.params.id);
+    if (!refund) return sendError(res, 409, "This order has no refund waiting to be retried.");
+    if (refund.status === "FAILED") return sendError(res, 502, `Refund failed: ${refund.error}`);
+    return res.json({ status: true, message: "Refund started.", data: { refund, order: await getOrderById(req.params.id) } });
+  } catch (error) {
+    console.error("Retry refund error:", error);
+    return sendError(res, 500, "Failed to retry the refund");
   }
 };
 
@@ -1135,34 +1245,8 @@ exports.getOrderInvoice = async (req, res) => {
 };
 
 
-exports.getPackingSlip = async (req, res) => {
-  try {
-    if (!isValidId(req.params.id)) {
-      return sendError(res, 400, "Invalid order ID");
-    }
-
-    const order = await Order.findById(req.params.id);
-
-    if (!order) {
-      return sendError(res, 404, "Order not found");
-    }
-
-    fs.mkdirSync(DOC_DIR, { recursive: true });
-
-    const slipNo = `PS-${order.orderId || order._id}`;
-    const fileName = `${slipNo}.pdf`;
-    const filePath = path.join(DOC_DIR, fileName);
-    const url = `${getBaseUrl(req)}/invoices/${fileName}`;
-
-    if (fs.existsSync(filePath)) {
-      return res.status(200).json({
-        status: true,
-        message: "Packing slip fetched successfully",
-        data: { url },
-      });
-    }
-
-    await writePdf(filePath, (doc) => {
+// One packing slip page; used for a single order and for bulk printing.
+const drawPackingSlip = (doc, order) => {
       doc.font("Helvetica-Bold").fontSize(18).text("PACKING SLIP", {
         align: "center",
       });
@@ -1204,7 +1288,137 @@ exports.getPackingSlip = async (req, res) => {
       doc.moveDown(2);
       doc.font("Helvetica").fontSize(9).text("Packed by: ____________________");
       doc.text("Checked by: ___________________");
+    };
+
+// ---------- Bulk actions (Admin spec 3.2: bulk mark packed, shipments, labels) ----------
+const MAX_BULK = 100;
+const bulkIds = (req, res) => {
+  const ids = req.body?.ids;
+  if (!Array.isArray(ids) || !ids.length || ids.length > MAX_BULK || !ids.every(isValidId)) {
+    sendError(res, 400, `Select between 1 and ${MAX_BULK} orders.`);
+    return null;
+  }
+  return [...new Set(ids.map(String))];
+};
+
+exports.bulkPack = async (req, res) => {
+  try {
+    const ids = bulkIds(req, res);
+    if (!ids) return;
+    const now = new Date();
+    const results = [];
+    for (const id of ids) {
+      const order = await Order.findOneAndUpdate(
+        { _id: id, orderStatus: { $in: PACKABLE }, stockStatus: { $ne: "REVIEW" } },
+        { $set: { orderStatus: "PACKED", productStatus: "PACKED", deliveryStatus: "PACKED" },
+          $push: { statusHistory: { status: "PACKED", comment: "Packed (bulk)", changedBy: getAdminId(req), changedAt: now } } },
+        { new: true, projection: { orderId: 1 } });
+      results.push(order ? { id, orderId: order.orderId, ok: true }
+        : { id, ok: false, message: "Only confirmed or processing orders without a stock review can be packed." });
+    }
+    const packed = results.filter(({ ok }) => ok).length;
+    return res.json({ status: true, message: `${packed} of ${ids.length} orders marked packed.`, data: { results } });
+  } catch (error) {
+    console.error("Bulk pack error:", error);
+    return sendError(res, 500, "Failed to pack orders");
+  }
+};
+
+exports.bulkShip = async (req, res) => {
+  try {
+    const rows = req.body?.shipments;
+    if (!Array.isArray(rows) || !rows.length || rows.length > MAX_BULK) return sendError(res, 400, `Send between 1 and ${MAX_BULK} shipments.`);
+    const now = new Date();
+    const results = [];
+    for (const row of rows) {
+      const id = String(row?.id || "");
+      const courierName = String(row?.courierName || "").trim().slice(0, 80);
+      const trackingNumber = String(row?.trackingNumber || "").trim().slice(0, 80);
+      const trackingUrl = String(row?.trackingUrl || "").trim().slice(0, 500);
+      if (!isValidId(id) || !courierName || !trackingNumber) {
+        results.push({ id, ok: false, message: "Order, courier and tracking number are required." });
+        continue;
+      }
+      if (trackingUrl && !/^https:\/\//i.test(trackingUrl)) {
+        results.push({ id, ok: false, message: "Tracking URL must start with https://" });
+        continue;
+      }
+      const order = await Order.findOneAndUpdate(
+        { _id: id, orderStatus: { $in: SHIPPABLE }, stockStatus: { $ne: "REVIEW" } },
+        { $set: {
+          orderStatus: "SHIPPED", productStatus: "SHIPPED", deliveryStatus: "SHIPPED",
+          shipment: { courierName, trackingNumber, trackingUrl, shipmentId: "", shippedAt: now },
+          courierName, trackingNumber, trackingUrl, shippedAt: now,
+        }, $push: { statusHistory: { status: "SHIPPED", comment: `Shipment created through ${courierName} (bulk)`, changedBy: getAdminId(req), changedAt: now } } },
+        { new: true });
+      if (!order) {
+        results.push({ id, ok: false, message: "Only confirmed, processing or packed orders can be shipped." });
+        continue;
+      }
+      notifyOrder("SHIPPED", order).catch(() => {});
+      results.push({ id, orderId: order.orderId, ok: true });
+    }
+    const shipped = results.filter(({ ok }) => ok).length;
+    return res.json({ status: true, message: `${shipped} of ${rows.length} orders shipped.`, data: { results } });
+  } catch (error) {
+    console.error("Bulk ship error:", error);
+    return sendError(res, 500, "Failed to create shipments");
+  }
+};
+
+// One PDF with a packing slip page per order, in the order selected.
+exports.bulkPackingSlips = async (req, res) => {
+  try {
+    const ids = bulkIds(req, res);
+    if (!ids) return;
+    const found = await Order.find({ _id: { $in: ids } }).lean();
+    const byId = new Map(found.map((order) => [String(order._id), order]));
+    const orders = ids.map((id) => byId.get(id)).filter(Boolean);
+    if (!orders.length) return sendError(res, 404, "No orders found");
+    fs.mkdirSync(DOC_DIR, { recursive: true });
+    const fileName = `PS-BULK-${Date.now()}-${crypto.randomBytes(8).toString("hex")}.pdf`;
+    await writePdf(path.join(DOC_DIR, fileName), (doc) => {
+      orders.forEach((order, index) => {
+        if (index) doc.addPage();
+        drawPackingSlip(doc, order);
+      });
     });
+    return res.json({ status: true, message: `Packing slips for ${orders.length} orders.`,
+      data: { url: `${getBaseUrl(req)}/invoices/${fileName}`, count: orders.length } });
+  } catch (error) {
+    console.error("Bulk packing slip error:", error);
+    return sendError(res, 500, "Failed to create packing slips");
+  }
+};
+
+exports.getPackingSlip = async (req, res) => {
+  try {
+    if (!isValidId(req.params.id)) {
+      return sendError(res, 400, "Invalid order ID");
+    }
+
+    const order = await Order.findById(req.params.id);
+
+    if (!order) {
+      return sendError(res, 404, "Order not found");
+    }
+
+    fs.mkdirSync(DOC_DIR, { recursive: true });
+
+    const slipNo = `PS-${order.orderId || order._id}`;
+    const fileName = `${slipNo}.pdf`;
+    const filePath = path.join(DOC_DIR, fileName);
+    const url = `${getBaseUrl(req)}/invoices/${fileName}`;
+
+    if (fs.existsSync(filePath)) {
+      return res.status(200).json({
+        status: true,
+        message: "Packing slip fetched successfully",
+        data: { url },
+      });
+    }
+
+    await writePdf(filePath, (doc) => drawPackingSlip(doc, order));
 
     order.packingSlip = url;
     await order.save();

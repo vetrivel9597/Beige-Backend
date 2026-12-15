@@ -3,10 +3,11 @@ const dotenv = require('dotenv');
 
 const backendEnvPath = path.resolve(__dirname, '../.env');
 const envResult = dotenv.config({ path: backendEnvPath });
-if (envResult.error) {
+if (envResult.error && envResult.error.code !== "ENOENT") {
   throw new Error(`Could not load the backend .env at ${backendEnvPath}: ${envResult.error.message}`);
 }
 if (!process.env.NODE_ENV) process.env.NODE_ENV = 'development';
+process.env.OLLAMA_ADVISOR_MODEL ??= process.env.OLLAMA_MODEL || 'qwen3-vl:2b-instruct';
 
 const legacyNames = {
   MONGODB_URI: 'MongoCluster',
@@ -43,8 +44,9 @@ function validateRequiredEnvironment() {
     'SESSION_SECRET',
     'JWT_SECRET',
     'JWT_ADMIN_SECRET',
+    'CRYPTO_SECRET',
+    'PASSWORD_SECRET',
     'MAIL_CONFIRM_SECRET',
-    'GROQ_API_KEY',
     'FRONTEND_URL',
     'ADMIN_URL',
     'BACKEND_URL',

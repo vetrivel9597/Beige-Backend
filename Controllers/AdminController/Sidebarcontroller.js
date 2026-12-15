@@ -1,3 +1,4 @@
+const { MODULES } = require("./SubAdminController");
 const AdminModel = require("../../models/adminModule");
 
 exports.sidebarModules = async (req, res) => {
@@ -12,16 +13,15 @@ exports.sidebarModules = async (req, res) => {
     }
 
     let modules = [];
+    let effectivePermissions = admin.permissions || [];
 
     if (admin.role === "SUPER_ADMIN") {
-      modules = [
-        "DASHBOARD",
-        ...(admin.availableModules || [])
-      ];
+      modules = MODULES;
     } else {
-      const permissions = Array.isArray(admin.permissions)
-        ? admin.permissions
-        : [];
+      if (admin.roleName === "DERMATOLOGIST") {
+        effectivePermissions = [{ module: "AI_DERM_AUDIT", view: true, edit: true }];
+      }
+      const permissions = effectivePermissions;
 
       modules = permissions
         .filter((permission) => {
@@ -46,7 +46,9 @@ exports.sidebarModules = async (req, res) => {
       message: "Sidebar modules fetched successfully",
       data: {
         role: admin.role,
-        modules
+        roleName: admin.roleName,
+        modules,
+        permissions: effectivePermissions,
       }
     });
 
