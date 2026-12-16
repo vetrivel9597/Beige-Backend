@@ -5,6 +5,7 @@ const cloudinary = require("../../config/cloudinary");
 const { families } = require("../../services/lookRecipeOptions");
 const { legacyShade, publicShade, beautyShadeVariants } = require("../../services/shadeLibrary");
 const { inspectSwatch } = require("../../utils/swatchPhoto");
+const { isLabConsistent } = require("../../utils/shadeColor");
 
 const isId = mongoose.isObjectIdOrHexString;
 const errorWithStatus = (status, message) => Object.assign(new Error(message), { status });
@@ -213,6 +214,14 @@ async function save(req, res, next) {
     const { payload, version } = getPayload(req);
     const { record, legacy } = req.params.id ? await findShade(req.params.id) : {};
     if (version !== undefined && version !== (record?.__v ?? null)) throw changed();
+    const previousColour = record || legacy;
+    const unchangedColour = previousColour && previousColour.hex === payload.hex.toUpperCase() &&
+      ["l", "a", "b"].every((channel) => Number(previousColour.lab?.[channel]) === payload.lab[channel]);
+    // Preserve legacy records when editing their metadata. Any actual colour edit,
+    // and every new shade, must keep the displayed HEX and matching LAB in sync.
+    if (!unchangedColour && !isLabConsistent(payload.hex, payload.lab)) {
+      throw errorWithStatus(400, "HEX and LAB describe different colours. Recalculate one from the other before saving.");
+    }
     await Shade.init();
     const shade = record || new Shade(legacy ? { _id: legacy._id, legacy: true } : {});
     await validateLinks(payload.variantIds, shade._id);
