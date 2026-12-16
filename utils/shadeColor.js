@@ -1,3 +1,5 @@
+const { deltaE2000 } = require("./ciede2000");
+
 // Convert sRGB to CIELAB with the D65 reference white.
 // https://www.oceanopticsbook.info/view/photometry-and-visibility/from-xyz-to-rgb
 function hexToLab(hex) {
@@ -25,4 +27,29 @@ function isLab(lab) {
   return Boolean(lab && [lab.l, lab.a, lab.b].every(Number.isFinite) && lab.l >= 0 && lab.l <= 100);
 }
 
-module.exports = { hexToLab, isLab };
+// Inverse of the same sRGB/D65 conversion. Returns null when LAB is outside sRGB.
+function labToHex(lab) {
+  if (!isLab(lab)) return null;
+  const delta = 6 / 29;
+  const inverse = (value) => value > delta ? value ** 3 : 3 * delta ** 2 * (value - 4 / 29);
+  const fy = (lab.l + 16) / 116;
+  const xyz = [inverse(fy + lab.a / 500) * 0.95047, inverse(fy), inverse(fy - lab.b / 200) * 1.08883];
+  const linear = [
+    3.2404542 * xyz[0] - 1.5371385 * xyz[1] - 0.4985314 * xyz[2],
+    -0.969266 * xyz[0] + 1.8760108 * xyz[1] + 0.041556 * xyz[2],
+    0.0556434 * xyz[0] - 0.2040259 * xyz[1] + 1.0572252 * xyz[2],
+  ];
+  if (linear.some((channel) => channel < -0.0005 || channel > 1.0005)) return null;
+  const srgb = linear.map((channel) => {
+    const bounded = Math.max(0, Math.min(1, channel));
+    return Math.round(255 * (bounded <= 0.0031308 ? 12.92 * bounded : 1.055 * bounded ** (1 / 2.4) - 0.055));
+  });
+  return `#${srgb.map((channel) => channel.toString(16).padStart(2, "0")).join("").toUpperCase()}`;
+}
+
+function isLabConsistent(hex, lab, maxDeltaE = 2) {
+  const converted = hexToLab(hex);
+  return Boolean(converted && isLab(lab) && deltaE2000(converted, lab) <= maxDeltaE);
+}
+
+module.exports = { hexToLab, labToHex, isLab, isLabConsistent };

@@ -15,10 +15,21 @@ const Shade = require("../models/Shade");
 const { loadCatalogVariants, resolveCartVariant } = require("../services/catalogVariants");
 const { previewLookShades, monkSwatches } = require("../services/lookShadeMatching");
 const { matchLookKit, getMatchedSelections } = require("../services/lookMatchedKits");
-const { hexToLab } = require("../utils/shadeColor");
+const { hexToLab, labToHex, isLabConsistent } = require("../utils/shadeColor");
+const { deltaE2000 } = require("../utils/ciede2000");
 const { inspectSwatch } = require("../utils/swatchPhoto");
 
 const uri = process.env.BEIGE_TEST_MONGO_URI;
+
+test("HEX and LAB conversions round-trip and reject out-of-gamut LAB", () => {
+  const hex = "#AD7353";
+  const lab = hexToLab(hex);
+  assert.equal(labToHex(lab), hex);
+  assert.equal(deltaE2000(hexToLab(labToHex(lab)), lab), 0);
+  assert.equal(isLabConsistent(hex, lab), true);
+  assert.equal(isLabConsistent("#FFFFFF", lab), false);
+  assert.equal(labToHex({ l: 50, a: 200, b: 200 }), null);
+});
 
 test("swatch measurement samples the centre and rejects transparent or invalid images", async () => {
   const centre = await sharp({ create: { width: 4, height: 4, channels: 3, background: "#AD7353" } }).png().toBuffer();
@@ -95,7 +106,7 @@ test("shade CRUD keeps the storefront, purchase options and LookAI in sync", { s
   const lab = hexToLab(monkSwatches[4]);
   const draft = {
     name: "Honey", code: " H05 ", depth: 5, undertone: "neutral", finish: "satin",
-    hex: "#FFFFFF", lab, swatchUrl: "https://images.example.com/honey.png", variantIds: [variant.id, embeddedId],
+    hex: monkSwatches[4], lab, swatchUrl: "https://images.example.com/honey.png", variantIds: [variant.id, embeddedId],
   };
   const settings = { perfectLimit: 3, closeLimit: 6, neutralFallback: true, alternatives: 0 };
   const recipe = { _id: new mongoose.Types.ObjectId(), updatedAt: new Date(), steps: [
@@ -107,6 +118,7 @@ test("shade CRUD keeps the storefront, purchase options and LookAI in sync", { s
     .data.product.sellableVariants.find(({ id }) => id === variant.id);
 
   assert.equal((await request("/shades", "POST", { ...draft, lab: { l: "", a: 0, b: 0 } })).status, 400);
+  assert.equal((await request("/shades", "POST", { ...draft, hex: "#FFFFFF" })).status, 400);
   assert.equal((await request("/shades", "POST", { ...draft, swatchUrl: "" })).status, 400);
   assert.equal((await request("/shades", "POST", { ...draft, depth: 5.5 })).status, 400);
   assert.equal((await request("/shades", "POST", { ...draft, variantIds: [nonBeauty.id] })).status, 400);
@@ -144,7 +156,7 @@ test("shade CRUD keeps the storefront, purchase options and LookAI in sync", { s
   assert.equal(storefrontVariant.shadeCode, "H05");
   assert.equal((await request("/try-on")).data.shades[0].swatchUrl, shade.swatchUrl);
   const firstResult = (await preview()).steps[0];
-  assert.equal(firstResult.shades[0].deltaE, 0); // Stored LAB matches even though the HEX is white.
+  assert.equal(firstResult.shades[0].deltaE, 0);
   assert.equal(firstResult.shades[0].id, variant.id);
   const match = await matchLookKit(recipe, { monk: 5, undertone: "neutral" }, [], {});
   assert.ok(match.token, JSON.stringify(match));

@@ -1,4 +1,3 @@
-
 const mongoose = require("mongoose");
 
 const InventoryModel = require("../../models/Inventory");
@@ -24,30 +23,43 @@ const variantPopulation = {
 
 function inventoryVariant(item) {
   if (item.variantId?.variantName) return item.variantId;
-  return item.productId?.variants?.find((variant) => String(variant._id) === String(item.variantId));
+  return item.productId?.variants?.find(
+    (variant) => String(variant._id) === String(item.variantId),
+  );
 }
 
 exports.getVariants = async (req, res, next) => {
   try {
     const { productId } = req.params;
     if (!mongoose.isObjectIdOrHexString(productId)) {
-      return res.status(400).json({ status: false, message: "Invalid product ID." });
+      return res
+        .status(400)
+        .json({ status: false, message: "Invalid product ID." });
     }
-    const product = await ProductModel.findById(productId).select("variants").lean();
-    if (!product) return res.status(404).json({ status: false, message: "Product was not found." });
-    const variants = (await loadCatalogVariants([product])).get(productId) || [];
-    return res.json({ status: true, data: variants.map(({ variantId, label, sku }) => ({
-      _id: variantId, variantName: label, sku,
-    })) });
+    const product = await ProductModel.findById(productId)
+      .select("variants")
+      .lean();
+    if (!product)
+      return res
+        .status(404)
+        .json({ status: false, message: "Product was not found." });
+    const variants =
+      (await loadCatalogVariants([product])).get(productId) || [];
+    return res.json({
+      status: true,
+      data: variants.map(({ variantId, label, sku }) => ({
+        _id: variantId,
+        variantName: label,
+        sku,
+      })),
+    });
   } catch (error) {
     return next(error);
   }
 };
 
 const formatInventory = (inventory) => {
-  const item = inventory.toObject
-    ? inventory.toObject()
-    : inventory;
+  const item = inventory.toObject ? inventory.toObject() : inventory;
 
   const product = item.productId;
   const warehouse = item.warehouseId;
@@ -100,12 +112,12 @@ exports.getInventory = async (req, res) => {
 
     const { search, status, warehouseId } = req.query;
 
+    console.log("req.query---------", req.query);
+
     const filter = {};
 
     if (status) {
-      if (
-        !["IN_STOCK", "LOW_STOCK", "OUT_OF_STOCK"].includes(status)
-      ) {
+      if (!["IN_STOCK", "LOW_STOCK", "OUT_OF_STOCK"].includes(status)) {
         return res.status(400).json({
           status: false,
           message: "Invalid inventory status",
@@ -152,7 +164,9 @@ exports.getInventory = async (req, res) => {
           product?.productname?.toLowerCase().includes(searchText) ||
           item.sku?.toLowerCase().includes(searchText) ||
           variant?.sku?.toLowerCase().includes(searchText) ||
-          (variant?.variantName || variant?.name)?.toLowerCase().includes(searchText) ||
+          (variant?.variantName || variant?.name)
+            ?.toLowerCase()
+            .includes(searchText) ||
           item.batchNumber?.toLowerCase().includes(searchText) ||
           warehouse?.warehouseName?.toLowerCase().includes(searchText)
         );
@@ -161,9 +175,7 @@ exports.getInventory = async (req, res) => {
 
     const totalRecords = inventoryList.length;
 
-    const data = inventoryList
-      .slice(skip, skip + limit)
-      .map(formatInventory);
+    const data = inventoryList.slice(skip, skip + limit).map(formatInventory);
 
     return res.status(200).json({
       status: true,
@@ -315,10 +327,7 @@ exports.receiveStock = async (req, res) => {
     if (manufacturingDate) {
       manufacturing = new Date(manufacturingDate);
 
-      if (
-        Number.isNaN(manufacturing.getTime()) ||
-        manufacturing >= expiry
-      ) {
+      if (Number.isNaN(manufacturing.getTime()) || manufacturing >= expiry) {
         return res.status(400).json({
           status: false,
           message: "Manufacturing date must be before expiry date",
@@ -345,7 +354,9 @@ exports.receiveStock = async (req, res) => {
       });
     }
 
-    const variant = await ProductVariant.findOne({ _id: variantId, productId }).lean() || product.variants.id(variantId);
+    const variant =
+      (await ProductVariant.findOne({ _id: variantId, productId }).lean()) ||
+      product.variants.id(variantId);
 
     if (!variant) {
       return res.status(404).json({
@@ -376,7 +387,7 @@ exports.receiveStock = async (req, res) => {
       inventory.notes = notes;
       inventory.status = getStockStatus(
         inventory.available,
-        inventory.lowStockThreshold
+        inventory.lowStockThreshold,
       );
 
       await inventory.save();
@@ -485,10 +496,7 @@ exports.updateInventory = async (req, res) => {
 
     inventory.lowStockThreshold = threshold;
     inventory.available = inventory.onHand - inventory.reserved;
-    inventory.status = getStockStatus(
-      inventory.available,
-      threshold
-    );
+    inventory.status = getStockStatus(inventory.available, threshold);
 
     await inventory.save();
 
@@ -507,7 +515,6 @@ exports.updateInventory = async (req, res) => {
     });
   }
 };
-
 
 exports.deleteInventory = async (req, res) => {
   try {
@@ -556,16 +563,32 @@ exports.deleteInventory = async (req, res) => {
 // ADJUST STOCK
 exports.adjustStock = async (req, res) => {
   try {
+    // const {
+    //   inventoryId,
+    //   adjustmentType,
+    //   type,
+    //   quantity,
+    //   reason = "",
+    //   notes = "",
+    // } = req.body;
+
+    // console.log('req.body-------', req.body)
+
+    // const action = adjustmentType || type;
+
     const {
       inventoryId,
       adjustmentType,
       type,
+      movementType,
       quantity,
       reason = "",
       notes = "",
     } = req.body;
 
-    const action = adjustmentType || type;
+    const movementMap = { IN: "ADD", OUT: "REMOVE" };
+    const action =
+      adjustmentType || type || movementMap[movementType] || movementType;
 
     if (!inventoryId || !action || quantity === undefined) {
       return res.status(400).json({
@@ -646,7 +669,7 @@ exports.adjustStock = async (req, res) => {
     inventory.available = newStock - inventory.reserved;
     inventory.status = getStockStatus(
       inventory.available,
-      inventory.lowStockThreshold
+      inventory.lowStockThreshold,
     );
 
     await inventory.save();

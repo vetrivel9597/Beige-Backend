@@ -53,15 +53,13 @@ const StockAdjustmentSchema = new mongoose.Schema(
     },
     adjustedBy: {
       type: mongoose.Schema.Types.ObjectId,
+      ref: "Admin",
       default: null,
     },
   },
   {
     timestamps: true,
-  }
+  },
 );
 
 module.exports = mongoose.model("StockAdjustment", StockAdjustmentSchema);
-
-
-
