@@ -84,7 +84,7 @@ const callOllama = async ({
       keep_alive: "30m",
       options: {
         temperature,
-        num_ctx: 4096,
+        num_ctx: 5000,
         num_predict: maxTokens,
       },
       messages: [
@@ -385,8 +385,8 @@ const getRecommendedProducts = (
       if (selected.size === 3) break;
       if (!item) continue;
 
-      const id = String(item.productId || item._id || "");
-
+       const id = String(item.productId || item._id || "");
+      //const id = String(item.productId || item._id || "").trim();
       if (productMap.has(id)) {
         const product = productMap.get(id);
 
@@ -647,14 +647,12 @@ const SkinAnalyze = async (req, res) => {
             item.size > 10 * 1024 * 1024),
       )
     ) {
-      return res
-        .status(400)
-        .json({
-          success: false,
-          message: sideViews
-            ? "Provide separate front, left and right photos."
-            : "Provide the allowed capture for this scan.",
-        });
+      return res.status(400).json({
+        success: false,
+        message: sideViews
+          ? "Provide separate front, left and right photos."
+          : "Provide the allowed capture for this scan.",
+      });
     }
     const score = req.body.captureQuality;
     const quality =
@@ -665,12 +663,10 @@ const SkinAnalyze = async (req, res) => {
         quality < capture.minimumQuality ||
         quality > 1)
     ) {
-      return res
-        .status(400)
-        .json({
-          success: false,
-          message: "The capture quality is too low. " + capture.retakeMessage,
-        });
+      return res.status(400).json({
+        success: false,
+        message: "The capture quality is too low. " + capture.retakeMessage,
+      });
     }
     const captureEvidence = {
       captureQuality: quality,
@@ -693,12 +689,10 @@ const SkinAnalyze = async (req, res) => {
 
     if (req.body.questionnaire !== undefined) {
       if (answers !== undefined && !Array.isArray(answers)) {
-        return res
-          .status(400)
-          .json({
-            success: false,
-            message: "Provide valid hair questionnaire answers.",
-          });
+        return res.status(400).json({
+          success: false,
+          message: "Provide valid hair questionnaire answers.",
+        });
       }
       answers = [
         ...configured.answers,
@@ -753,40 +747,134 @@ const SkinAnalyze = async (req, res) => {
       },
     );
     if (missingSafetyAnswer) {
-      return res
-        .status(400)
-        .json({
-          success: false,
-          message:
-            "Answer the pregnancy, sensitivity and ingredient allergy questions before scanning.",
-        });
+      return res.status(400).json({
+        success: false,
+        message:
+          "Answer the pregnancy, sensitivity and ingredient allergy questions before scanning.",
+      });
     }
 
-    const [{ eligible, tagsByProduct }, concerns, { skinTypes }] =
-      await Promise.all([
-        evaluateSkincareProducts(answers, undefined, configured.preferences),
-        getActiveConcerns(),
-        getSkinTypes(),
-      ]);
+    // const [{ eligible, tagsByProduct }, concerns, { skinTypes }] =
+    //   await Promise.all([
+    //     evaluateSkincareProducts(answers, undefined, configured.preferences),
+    //     getActiveConcerns(),
+    //     getSkinTypes(),
+    //   ]);
+    // const budget = configured.preferences.budget;
+    // const products = eligible
+    //   .filter(
+    //     ({ _id }) =>
+    //       !budget ||
+    //       String(
+    //         tagsByProduct.get(String(_id))?.priceBand || "",
+    //       ).toLowerCase() === budget,
+    //   )
+    //   .slice(0, 20);
+
+    // console.log("products------------", products);
+
+    // const productCatalog = products.map((product) => ({
+    //   productId: String(product._id),
+    //   name: product.productname || "",
+    //   description: (product.description || "").slice(0, 100),
+    //   category: String(product.category || ""),
+    //   subCategory: String(product.subCategory || ""),
+    //   price: product.final_price ?? product.price ?? null,
+    // }));
+
+    // console.log({ productCatalog });
+
+    const [
+      { eligible, tagsByProduct, ingredientsByProduct },
+      concerns,
+      { skinTypes },
+    ] = await Promise.all([
+      evaluateSkincareProducts(answers, undefined, configured.preferences),
+      getActiveConcerns(),
+      getSkinTypes(),
+    ]);
+
     const budget = configured.preferences.budget;
+
     const products = eligible
-      .filter(
-        ({ _id }) =>
-          !budget ||
-          String(
-            tagsByProduct.get(String(_id))?.priceBand || "",
-          ).toLowerCase() === budget,
-      )
+      .filter(({ _id }) => {
+        if (!budget) return true;
+
+        const tag = tagsByProduct.get(String(_id));
+
+        return (
+          String(tag?.priceBand || "").toLowerCase() ===
+          String(budget).toLowerCase()
+        );
+      })
       .slice(0, 20);
 
-    const productCatalog = products.map((product) => ({
-      productId: String(product._id),
-      name: product.productname || "",
-      description: (product.description || "").slice(0, 100),
-      category: String(product.category || ""),
-      subCategory: String(product.subCategory || ""),
-      price: product.final_price ?? product.price ?? null,
-    }));
+    console.log("ELIGIBLE PRODUCTS:", products.length);
+
+    const productCatalog = products.map((product) => {
+      const productId = String(product._id);
+
+      // Get AI tags for this product
+      const tag = tagsByProduct.get(productId);
+
+      // Get ingredient information
+      const ingredients = ingredientsByProduct.get(productId) || [];
+
+      return {
+        // Product database information
+        productId,
+        name: product.productname || "",
+        description: product.description || "",
+        category: product.category || "",
+        subCategory: product.subCategory || "",
+        price:
+          product.final_price ||
+          product.discount_price ||
+          product.sellingPrice ||
+          product.price ||
+          0,
+        quantity: product.quantity || 0,
+        productStatus: product.productStatus,
+
+        // Product AI tags
+        productType: tag?.productType || "SKIN_CARE",
+
+        skinTypes: tag?.skinTypes || [],
+
+        concerns: (tag?.concerns || []).map((item) => ({
+          name: item.name,
+          strength: item.strength || 0,
+        })),
+
+        routineStep: tag?.routineStep || "",
+
+        timeOfUse: tag?.timeOfUse || [],
+
+        contraindications: tag?.contraindications || [],
+
+        safetyTags: tag?.safetyTags || [],
+
+        priceBand: tag?.priceBand || "",
+
+        includeInAIRecommendations: tag?.includeInAIRecommendations === true,
+
+        // Ingredient information
+        ingredients,
+
+        // Beauty product information
+        beauty: {
+          productRole: tag?.beauty?.productRole || "",
+          finish: tag?.beauty?.finish || "",
+          coverage: tag?.beauty?.coverage || "",
+          suitableLooks: tag?.beauty?.suitableLooks || [],
+        },
+      };
+    });
+
+    console.log(
+      "COMPLETE PRODUCT AI CATALOG:",
+      JSON.stringify(productCatalog, null, 2),
+    );
 
     const optimizedImages = await optimizeImages(
       [req.file, ...extras.filter(Boolean)],
@@ -801,60 +889,152 @@ const SkinAnalyze = async (req, res) => {
         : "Analyze the uploaded image.";
 
     const prompt = `
-You are an expert cosmetic skincare and haircare recommendation assistant.
+You are an expert cosmetic skincare and haircare analysis and recommendation assistant.
 
 ${mediaDescription}
 
 USER QUESTIONNAIRE ANSWERS:
-${JSON.stringify(answers.filter(({ question }) => !Object.values(safetyQuestions).includes(question)))}
+${JSON.stringify(
+  answers.filter(
+    ({ question }) => !Object.values(safetyQuestions).includes(question),
+  ),
+)}
 
 AVAILABLE DATABASE PRODUCTS:
 ${JSON.stringify(productCatalog)}
 
-IMPORTANT IMAGE RULES:
+CONFIGURED ACTIVE SKIN CONCERNS:
+${JSON.stringify(
+  concerns
+    .filter(({ active }) => active)
+    .map(({ key, name }) => ({ key, name })),
+)}
+
+AVAILABLE SKIN TYPES:
+${JSON.stringify(
+  skinTypes.filter(({ active }) => active).map(({ key }) => key),
+)}
+
+IMPORTANT RULES:
 - Analyze only clearly visible cosmetic characteristics.
 - Never diagnose diseases or medical conditions.
-- Do not claim image observations prove a skin type.
-- Use questionnaire answers to assess skin type. Return one of these keys or an empty string:
-  ${JSON.stringify(skinTypes.filter(({ active }) => active).map(({ key }) => key))}.
+- Never claim image observations prove a skin type.
+- Use questionnaire answers to assess skin type.
+- Return only an available skin type key or an empty string.
+- Never invent skin concerns, skin types, products, or product IDs.
 - Mention uncertainty when appropriate.
-- Do not invent skin concerns.
+- Do not treat freckles alone as proof of every pigmentation concern.
 
 SKIN ANALYSIS:
-- Identify at most 2 visible concerns.
-- Use only the configured concern keys and labels listed here:
-  ${JSON.stringify(concerns.map(({ key, name }) => ({ key, name })))}
-- For each concern, return its key, a short visual observation, and confidence (low, medium, or high).
-- Supply a cosmetic appearance score and confidenceScore, each between 0 and 1, when they can be estimated reliably. Otherwise return null.
-- If no concern is clearly visible, return an empty list.
-- Report at most 4 zoneFindings for confidently visible concerns. Each needs a zone from
-  ${JSON.stringify(Object.keys(skinZones))}, a configured concern key, a 0–1 appearance score
-  and confidence (medium or high). Leave unclear zones out.
+
+Evaluate EVERY active configured skin concern independently.
+
+Check for visible evidence of:
+- Dark spots
+- Pigmentation
+- Redness
+- Enlarged pores
+- Fine lines
+- Dark circles
+- Uneven skin tone
+- Dehydration
+- Oiliness
+- Any other active concern in the configured concern list.
+
+IMPORTANT CONCERN DETECTION RULES:
+1. Examine the forehead, nose, left cheek, right cheek, chin, and under-eye areas.
+2. Assess every configured concern separately.
+3. Return ALL concerns that have visible supporting evidence.
+4. Do NOT limit the result to one or two concerns.
+5. Do NOT automatically select pigmentation.
+6. Do NOT return all concerns just because they are configured.
+7. Do NOT infer a concern from questionnaire answers alone.
+8. Do NOT confuse dark spots, freckles, and general pigmentation.
+9. Do NOT report enlarged pores unless pores are visibly distinguishable.
+10. Do NOT report fine lines unless visible lines are distinguishable.
+11. Do NOT report dehydration from lighting or shadows alone.
+12. Do NOT report oiliness from normal skin highlights alone.
+13. If evidence is weak, use low confidence.
+14. Use medium or high confidence only when visually supported.
+15. If no concern is visible, return an empty array.
+
+For every detected concern:
+- key: Exact key from the configured concern list.
+- score: A number between 0 and 1, or null if uncertain.
+- observation: A short description of the visible evidence.
+- confidence: low, medium, or high.
+- confidenceScore: A number between 0 and 1, or null if uncertain.
+
+Return every supported concern. Do not add duplicate concern keys.
+
+ZONE FINDINGS:
+- Identify visible findings by facial area.
+- Use only configured concern keys.
+- Return only findings with visible evidence.
+- Use these zone names where applicable:
+  forehead, nose, left_cheek, right_cheek, chin, under_eye.
+- Return an empty array if no findings are supported.
 
 HAIR ANALYSIS:
-- Use the hair questionnaire answers.
-- Do not claim to diagnose scalp conditions from a face image.
+- Use hair questionnaire answers for hair type and condition.
+- Do not diagnose scalp diseases.
 - Do not invent unobservable hair characteristics.
+- Do not recommend skincare products as haircare products.
+- If hair information is insufficient, return empty strings.
+
+
 
 PRODUCT SELECTION:
-- Recommend products ONLY from the supplied database.
-- Copy productId exactly.
-- Never invent product IDs, names or prices.
-- Recommend relevant products based on the answers and analysis.
+
+Use the complete product catalog, including AI tags.
+
+For each product evaluate:
+
+1. Skin type compatibility.
+2. Concern compatibility.
+3. Concern strength.
+4. Routine step.
+5. Time of use.
+6. Contraindications.
+7. Safety tags.
+8. Price band.
+9. Ingredient information.
+
+Rules:
+
+- Recommend only products from the database.
+- Copy the exact MongoDB productId.
+- Match skinTypes with the user's skin type.
+- Match concerns with detected skin concerns.
+- Consider routineStep when building skincare routines.
+- Never use a CLEANSER as a MOISTURIZER.
+- Never use a SERUM as a SUNSCREEN.
+- Never use a MOISTURIZER as a SUNSCREEN.
+- Respect contraindications and allergies.
 - Recommend a maximum of 3 products.
-- Return an empty array if no suitable products exist.
+- Return an empty list if no suitable products exist.
+
 
 ROUTINE:
-- Maximum 2 morning steps.
-- Maximum 2 night steps.
-- Maximum 2 haircare steps.
-- Maximum 2 general advice points.
-- Each routine step and advice point must be ONE short plain-text
-  sentence (a string, never an object).
-- Keep every "reason" and "usage" under 15 words.
-- Keep descriptions short.
+- Morning routine: maximum 2 steps.
+- Night routine: maximum 2 steps.
+- Haircare routine: maximum 2 steps.
+- General advice: maximum 2 points.
+- Keep every routine step as one short plain-text sentence.
+- Return strings, never objects, in routine arrays.
+- Recommend sunscreen in the morning when appropriate.
+- Do not recommend sunscreen as an evening step.
+- Do not put face cleansers or face serums in haircare routines.
+- Keep every product reason and usage under 15 words.
+- Do not recommend products that are absent from the database.
 
-Return valid JSON only in this structure:
+OUTPUT RULES:
+- Return valid JSON only.
+- No Markdown.
+- No explanations outside JSON.
+- Use the exact JSON structure below.
+- Use empty arrays when no supported findings exist.
+- Do not omit required fields.
 
 {
   "skinAnalysis": {
@@ -865,11 +1045,18 @@ Return valid JSON only in this structure:
         "key": "",
         "score": null,
         "observation": "",
-        "confidence": "low",
+        "confidence": "medium",
         "confidenceScore": null
       }
     ],
-    "zoneFindings": [{"zone": "left_cheek", "key": "", "score": null, "confidence": "medium"}],
+    "zoneFindings": [
+      {
+        "zone": "left_cheek",
+        "key": "",
+        "score": null,
+        "confidence": "medium"
+      }
+    ],
     "imageQuality": "",
     "summary": ""
   },
@@ -897,10 +1084,6 @@ Return valid JSON only in this structure:
 }
 `;
 
-    console.log("SKIN AI: Starting Ollama request");
-    console.log("SKIN AI: Products fetched:", products.length);
-    console.log("SKIN AI: Images optimized:", optimizedImages.length);
-
     const aiStartTime = Date.now();
 
     const aiContent = await runExclusive(() =>
@@ -921,6 +1104,8 @@ Return valid JSON only in this structure:
     );
 
     const aiResult = readModelObject(aiContent);
+    console.log("aiResult------------", aiResult);
+
     const measuredTone = estimateSkinTone(req.body.cheekColour);
     const encryptedPhoto = await preparePortrait(req, optimizedImages[0]);
     const productIds = products.map(({ _id }) => String(_id));
@@ -1049,9 +1234,12 @@ async function finishSkinScan(
   } = aiResult;
   const preferences = configured.preferences;
   const removedConcerns = new Set(preferences.concernsToRemove || []);
+  console.log({ concerns });
   const observations = observedConcerns(skin?.visibleConcerns, concerns).filter(
     ({ key }) => !removedConcerns.has(key),
   );
+
+  console.log({ observations });
   for (const concern of concerns) {
     if (
       preferences.concernsToAdd?.includes(concern.key) &&
@@ -1146,6 +1334,11 @@ async function finishSkinScan(
       products.map((entry) => [entry._id, entry]),
     ),
   );
+
+  console.log("AI PRODUCTS:", aiResult.recommendedProducts);
+
+  console.log("DATABASE PRODUCTS:", productIds);
+
   const rankedProducts = routines.length
     ? [...routineProducts.values()]
     : getRecommendedProducts(
@@ -1279,20 +1472,16 @@ async function finishSkinFollowUp(req, res, next) {
       audience: "skin-follow-up",
     });
   } catch {
-    return res
-      .status(409)
-      .json({
-        success: false,
-        message: "This follow-up expired. Start a new scan.",
-      });
+    return res.status(409).json({
+      success: false,
+      message: "This follow-up expired. Start a new scan.",
+    });
   }
   if (pending.account !== (req.authUserId ? String(req.authUserId) : null)) {
-    return res
-      .status(403)
-      .json({
-        success: false,
-        message: "Continue this scan in the same account.",
-      });
+    return res.status(403).json({
+      success: false,
+      message: "Continue this scan in the same account.",
+    });
   }
   try {
     const [bank, concerns, { skinTypes }] = await Promise.all([
@@ -1301,12 +1490,10 @@ async function finishSkinFollowUp(req, res, next) {
       getSkinTypes(),
     ]);
     if (bank.revision !== pending.revision) {
-      return res
-        .status(409)
-        .json({
-          success: false,
-          message: "The questionnaire changed. Start a new scan.",
-        });
+      return res.status(409).json({
+        success: false,
+        message: "The questionnaire changed. Start a new scan.",
+      });
     }
     const observed = observedConcerns(
       pending.aiResult.skinAnalysis?.visibleConcerns,
@@ -1366,18 +1553,22 @@ const MakeupAnalyze = async (req, res) => {
       look = "Everyday",
       recipeSlug,
     } = req.body;
+
+    console.log("req.body" , req.body)
+
     const recipe =
       typeof recipeSlug === "string" && recipeSlug.length <= 100
         ? await findPublishedLook(recipeSlug, "slug name steps updatedAt")
         : null;
     if (recipeSlug && !recipe) {
-      return res
-        .status(404)
-        .json({
-          success: false,
-          message: "This look is currently unavailable. Choose another look.",
-        });
+      return res.status(404).json({
+        success: false,
+        message: "This look is currently unavailable. Choose another look.",
+      });
     }
+
+
+    console.log("recipe---------" , recipe )
 
     if (!req.file) {
       return res.status(400).json({
@@ -1407,6 +1598,7 @@ const MakeupAnalyze = async (req, res) => {
         ? Number(rawMonk)
         : null;
     const matchRequested = rawMonk !== undefined || undertone !== undefined;
+
     if (
       matchRequested &&
       (!recipe ||
@@ -1414,14 +1606,13 @@ const MakeupAnalyze = async (req, res) => {
         !["warm", "cool", "neutral", "olive"].includes(undertone) ||
         req.body.questionnaire === undefined)
     ) {
-      return res
-        .status(400)
-        .json({
-          success: false,
-          message:
-            "Choose a reference tone and undertone, then answer the safety questions.",
-        });
+      return res.status(400).json({
+        success: false,
+        message:
+          "Choose a reference tone and undertone, then answer the safety questions.",
+      });
     }
+
     if (
       [lipColor, foundationShade, look].some(
         (value) =>
@@ -1438,17 +1629,21 @@ const MakeupAnalyze = async (req, res) => {
     }
 
     const category = recipe ? lookCategoryKey(recipe) : req.body.lookCategory;
+
+
+    console.log("category------" , category )
+
     if (!recipe && category !== undefined) {
       const { categories } = await getLookCategories();
+
+      console.log("categories------" , categories )
       if (
         !getVisibleCategories(categories).some(({ key }) => key === category)
       ) {
-        return res
-          .status(404)
-          .json({
-            success: false,
-            message: "This look category is currently unavailable.",
-          });
+        return res.status(404).json({
+          success: false,
+          message: "This look category is currently unavailable.",
+        });
       }
     }
     const { answers, preferences, bank } = await readQuestionnaire(
@@ -1456,6 +1651,7 @@ const MakeupAnalyze = async (req, res) => {
       "look",
       category,
     );
+
     const reportedQuality = req.body.captureQuality;
     const captureQuality =
       typeof reportedQuality === "string" && reportedQuality.trim()
@@ -1467,12 +1663,10 @@ const MakeupAnalyze = async (req, res) => {
         captureQuality < 0 ||
         captureQuality > 1)
     ) {
-      return res
-        .status(400)
-        .json({
-          success: false,
-          message: "The capture quality score is invalid.",
-        });
+      return res.status(400).json({
+        success: false,
+        message: "The capture quality score is invalid.",
+      });
     }
     const referenceFile = req.files?.reference?.[0];
     const { reference } = await getSettings();
@@ -1484,16 +1678,14 @@ const MakeupAnalyze = async (req, res) => {
         referenceFile.size > 10 * 1024 * 1024 ||
         req.body.referenceConsent !== "true")
     ) {
-      return res
-        .status(400)
-        .json({
-          success: false,
-          message:
-            "A reference requires consent and a supported photo up to 10 MB.",
-        });
+      return res.status(400).json({
+        success: false,
+        message:
+          "A reference requires consent and a supported photo up to 10 MB.",
+      });
     }
     const [optimizedImages, referenceFrames] = await Promise.all([
-      optimizeImages(req.file, 320, 70),
+      optimizeImages(req.file, 512, 0),
       referenceFile ? optimizeImages(referenceFile, 320, 70) : [],
     ]);
     let referenceStyle = null;
@@ -1501,6 +1693,7 @@ const MakeupAnalyze = async (req, res) => {
       const fields = Object.fromEntries(
         reference.attributes.map((key) => [key, referenceValues[key]]),
       );
+
       const extracted = await runExclusive(() =>
         callTrackedOllama("look", {
           system:
@@ -1521,6 +1714,15 @@ Color fields may also use #RRGGBB. Omit unknown or unclear values. Do not includ
     const mediaDescription = isVideoFile(req.file)
       ? "Analyze the uploaded video using the provided sampled frames, taken from its first 12 seconds."
       : "Analyze the uploaded face image.";
+
+
+      const recipeSteps = (recipe?.steps || []).map(
+  ({ title, role, finish, coverage, instruction }) =>
+    ({ title, role, finish, coverage, instruction }),
+);
+
+console.log('recipeSteps--------------', recipeSteps)
+
 
     const prompt = `
 You are a professional makeup artist and cosmetic shade consultant.
@@ -1582,6 +1784,10 @@ M. Lip colour compatibility
 N. Complete face base makeup routine
 O. Visible facial feature shapes. Use only these values when confident, otherwise leave the field blank:
 ${JSON.stringify(featureOptions)}
+
+
+Look steps to advise on: ${JSON.stringify(recipeSteps)}
+Customer already owns: ${JSON.stringify(preferences.ownedRoles || [])}
 
 Return ONLY valid JSON in this structure:
 
@@ -1664,8 +1870,11 @@ Do not repeat information between fields.
 Limit "completeRoutine" to a maximum of 5 steps.
 `;
 
-    console.log("MAKEUP AI: Starting Ollama request");
-    console.log("MAKEUP AI: Images optimized:", optimizedImages.length);
+console.log("mediaDescription : " , mediaDescription)
+console.log("referenceStyle :" , referenceStyle )
+console.log("recipe" ,recipe)
+console.log("featureOptions" , featureOptions)
+
 
     const aiStartTime = Date.now();
 
@@ -1686,7 +1895,12 @@ Limit "completeRoutine" to a maximum of 5 steps.
       "seconds",
     );
 
+    console.log('aiResponse', aiResponse)
+
     const analysis = readModelObject(aiResponse);
+
+    console.log("analysis", analysis);
+
     delete analysis.referenceStyle;
     if (referenceStyle) analysis.referenceStyle = referenceStyle;
     const measured = estimateSkinTone(req.body.cheekColour);

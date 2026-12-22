@@ -7,8 +7,27 @@ const { loadVariantShades } = require("./shadeLibrary");
 const stockUnits = (value) => Math.max(0, Math.floor(Number(value) || 0));
 const split = (value) => String(value || "").split(/[,|/]/).map((name) => name.trim()).filter(Boolean);
 
+// function variantRecord(variant) {
+//   const type = String(variant.variantType || "").toUpperCase();
+//   return {
+//     id: String(variant._id),
+//     variantId: variant._id,
+//     type,
+//     label: variant.variantName || variant.name || variant.shade || variant.size || "Default",
+//     size: variant.size || (["SIZE", "VOLUME"].includes(type) ? variant.variantName || variant.name || "" : ""),
+//     shade: variant.shade || (type === "SHADE" ? variant.variantName || variant.name || "" : ""),
+//     sku: variant.sku || "",
+//     price: variant.price,
+//     color: null,
+//     depth: null,
+//     stock: stockUnits(variant.stock),
+//   };
+// }
+
+
 function variantRecord(variant) {
   const type = String(variant.variantType || "").toUpperCase();
+
   return {
     id: String(variant._id),
     variantId: variant._id,
@@ -18,14 +37,21 @@ function variantRecord(variant) {
     shade: variant.shade || (type === "SHADE" ? variant.variantName || variant.name || "" : ""),
     sku: variant.sku || "",
     price: variant.price,
-    color: null,
-    depth: null,
+
+    // IMPORTANT FIX
+    shadeProfile: variant.shadeProfile || undefined,
+
+    color: variant.shadeProfile?.hex || null,
+    depth: variant.shadeProfile?.depth ?? null,
+
     stock: stockUnits(variant.stock),
   };
 }
 
 async function loadCatalogVariants(products, { session, now = new Date() } = {}) {
   const ids = products.map(({ _id }) => _id);
+
+
   const structuredQuery = Variant.find({ productId: { $in: ids } })
     .select("productId variantName variantType stock sku price shadeProfile")
     .sort({ _id: 1 }).lean();
