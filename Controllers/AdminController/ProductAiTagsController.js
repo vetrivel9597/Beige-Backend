@@ -110,8 +110,12 @@ const validatePayload = async (body, product) => {
     }
     if (productType === "BEAUTY") {
       if (!normalizeString(body.beauty?.productRole)) return "Please select a product role";
+      console.log("product" , product )
+
       const variants = (await loadCatalogVariants([product])).get(String(product._id));
-      if (!variants.some(({ shadeProfile }) => isMatchingShade(shadeProfile))) return "Add a swatch in the shade library before including this product in AI recommendations";
+
+      console.log("variants" , variants )
+    //  if (!variants.some(({ shadeProfile }) => isMatchingShade(shadeProfile))) return "Add a swatch in the shade library before including this product in AI recommendations";
     }
   }
 

@@ -318,7 +318,7 @@ const ProductSchema = new mongoose.Schema({
 
   includeInAI: {
     type: Boolean,
-    default: false
+    default: true
   },
 
   productRole: {
