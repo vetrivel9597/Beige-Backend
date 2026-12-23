@@ -1,7 +1,7 @@
 const AIRoutineTemplates = require("../../models/AIRoutineTemplates");
 const { getConcernLibrary } = require("../../services/aiConcerns");
 const { getSkinTypes } = require("../../services/aiSkinTypes");
-const { getRoutineTemplates, validateTemplates, buildRoutine, roles, sizes, budgets } = require("../../services/aiRoutines");
+const { getRoutineTemplates, validateTemplates, buildRoutine, roles, sizes, stepLimits, budgets } = require("../../services/aiRoutines");
 const { evaluateSkincareProducts, safetyQuestions } = require("../../services/aiSafety");
 const { createAuditLog } = require("../../services/auditLogService");
 
@@ -10,7 +10,7 @@ exports.list = async (req, res, next) => {
     const [data, { skinTypes }, { concerns }] = await Promise.all([getRoutineTemplates(), getSkinTypes(), getConcernLibrary()]);
     const label = ({ key, name, active }) => ({ key, name, active });
     res.set("Cache-Control", "no-store");
-    return res.json({ status: true, ...data, skinTypes: skinTypes.map(label), concerns: concerns.map(label), roles, sizes, budgets });
+    return res.json({ status: true, ...data, skinTypes: skinTypes.map(label), concerns: concerns.map(label), roles, sizes, stepLimits, budgets });
   } catch (error) { return next(error); }
 };
 
@@ -23,7 +23,7 @@ exports.update = async (req, res, next) => {
     }
     const [before, { skinTypes }, { concerns }] = await Promise.all([getRoutineTemplates(), getSkinTypes(), getConcernLibrary()]);
     if (revision !== before.revision) return conflict();
-    const templates = validateTemplates(input, skinTypes, concerns);
+    const templates = validateTemplates(input, skinTypes, concerns, before.templates.map(({ concern }) => concern).filter(Boolean));
     const values = { templates, revision: revision + 1 };
     const saved = revision === 0 ? await AIRoutineTemplates.create(values)
       : await AIRoutineTemplates.findOneAndUpdate({ _id: "skin", revision }, { $set: values }, { runValidators: true });

@@ -1,7 +1,10 @@
 const AIRoutineTemplates = require("../models/AIRoutineTemplates");
 
-const roles = ["cleanser", "toner", "serum", "moisturiser", "sunscreen", "mask", "treatment"];
-const sizes = ["basic", "complete", "advanced"];
+const roles = ["cleanser", "toner", "serum", "moisturiser", "sunscreen", "mask", "treatment",
+  "eye_cream", "face_oil", "exfoliator", "makeup_remover"];
+// Fewest and most steps allowed for each routine size, in the order customers see them.
+const stepLimits = { basic: [3, 5], complete: [5, 5], standard: [6, 9], advanced: [6, 12] };
+const sizes = Object.keys(stepLimits);
 const budgets = ["budget", "mid", "premium"];
 
 async function getRoutineTemplates() {
@@ -11,28 +14,26 @@ async function getRoutineTemplates() {
 
 const invalid = (message) => Object.assign(new Error(message), { status: 400 });
 
-function validateTemplates(input, skinTypes, concerns) {
+// savedConcerns: concerns that saved templates already use, which may since have left the library.
+function validateTemplates(input, skinTypes, concerns, savedConcerns = []) {
   if (!Array.isArray(input) || input.length > 60) throw invalid("Supply up to 60 routine templates.");
   const typeKeys = new Set(skinTypes.map(({ key }) => key));
-  const concernKeys = new Set(concerns.map(({ key }) => key));
+  const concernKeys = new Set([...concerns.map(({ key }) => key), ...savedConcerns]);
   const uniqueKeys = new Set();
   const selectors = new Set();
   return input.map((template) => {
-    const { key, name, skinType = "", concern = "", size, isDefault, steps } = template || {};
+    const { key, name, skinType = "", concern = "", size, steps } = template || {};
     if (typeof key !== "string" || key.length > 48 || !/^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/.test(key) ||
         uniqueKeys.has(key) || typeof name !== "string" || !name.trim() || name.length > 80 ||
-        typeof isDefault !== "boolean" || !sizes.includes(size) ||
+        !sizes.includes(size) ||
         (skinType !== "" && !typeKeys.has(skinType)) || (concern !== "" && !concernKeys.has(concern))) {
       throw invalid("Enter a unique template key, name and valid skin type, concern and size.");
     }
-    if (isDefault !== (!skinType && !concern)) {
-      throw invalid("Default templates apply to all skin types and concerns. Other templates need a skin type or concern.");
-    }
-    const selector = JSON.stringify([skinType, concern, size]);
+    const selector = JSON.stringify([skinType, concernKey(concern), size]);
     if (selectors.has(selector)) throw invalid("Only one template can use each skin type, concern and size combination.");
-    const limits = { basic: [3, 3], complete: [5, 5], advanced: [6, 12] }[size];
-    if (!Array.isArray(steps) || steps.length < limits[0] || steps.length > limits[1]) {
-      throw invalid("Basic routines need 3 steps, Complete needs 5, and Advanced needs 6 to 12.");
+    const [least, most] = stepLimits[size];
+    if (!Array.isArray(steps) || steps.length < least || steps.length > most) {
+      throw invalid("Basic routines need 3 to 5 steps, Complete needs 5, Standard needs 6 to 9, and Advanced needs 6 to 12.");
     }
     const cleanSteps = steps.map((step) => {
       const { role, period, required, count } = step || {};
@@ -42,19 +43,20 @@ function validateTemplates(input, skinTypes, concerns) {
     });
     uniqueKeys.add(key);
     selectors.add(selector);
-    return { key, name: name.trim(), skinType, concern, size, isDefault, steps: cleanSteps };
+    return { key, name: name.trim(), skinType, concern, size, isDefault: !skinType && !concern, steps: cleanSteps };
   });
 }
 
 function selectTemplate(templates, size, { skinType, concern }) {
   return templates.filter((template) => template.size === size &&
-    (!template.skinType || template.skinType === skinType) && (!template.concern || template.concern === concern))
+    (!template.skinType || template.skinType === skinType) && (!template.concern || concernKey(template.concern) === concernKey(concern)))
     .sort((a, b) => specificity(b) - specificity(a))[0];
 }
 
 const specificity = (template) => Number(Boolean(template.skinType)) + 2 * Number(Boolean(template.concern));
 const normalizedKey = (value) => String(value || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
-const concernAliases = { pores: "enlarged_pores", dullness: "uneven_tone", dryness: "dehydration" };
+const concernAliases = { pores: "enlarged_pores", dullness: "uneven_tone", dryness: "dehydration", aging: "fine_lines" };
+const concernKey = (value) => concernAliases[normalizedKey(value)] || normalizedKey(value);
 
 function buildRoutine(template, { skinType, concern, budget }, catalog) {
   const products = new Map();
@@ -69,8 +71,7 @@ function buildRoutine(template, { skinType, concern, budget }, catalog) {
           (skinType && !tag.skinTypes.some((value) => normalizedKey(value) === skinType)) ||
           (budget && normalizedKey(tag.priceBand) !== budget)) return [];
       const score = (tag.concerns || []).reduce((best, item) => {
-        const key = normalizedKey(item.name);
-        return key === concern || concernAliases[key] === concern ? Math.max(best, item.strength) : best;
+        return concernKey(item.name) === concernKey(concern) ? Math.max(best, item.strength) : best;
       }, 0);
       return [{ id, product, score }];
     }).sort((a, b) => b.score - a.score || a.id.localeCompare(b.id)).slice(0, count);
@@ -92,4 +93,4 @@ function buildMatchingRoutines(templates, profile, catalog) {
   });
 }
 
-module.exports = { getRoutineTemplates, validateTemplates, buildRoutine, buildMatchingRoutines, roles, sizes, budgets };
+module.exports = { getRoutineTemplates, validateTemplates, buildRoutine, buildMatchingRoutines, roles, sizes, stepLimits, budgets };

@@ -298,6 +298,10 @@ const ProductSchema = new mongoose.Schema({
       "sunscreen",
       "mask",
       "treatment",
+      "eye_cream",
+      "face_oil",
+      "exfoliator",
+      "makeup_remover",
       ""
     ],
     default: ""
