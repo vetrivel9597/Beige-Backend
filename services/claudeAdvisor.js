@@ -74,7 +74,9 @@ async function askOllama(model, content, request) {
   const response = await request(`${ollamaBase}/api/chat`, {
     method: "POST", headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(ollamaTimeout()),
     body: JSON.stringify({
-      model, stream: false, format: resultSchema, options: { temperature: 0, num_predict: 360 },
+      model, stream: false, format: resultSchema, keep_alive: "30m",
+      // Same context size as the scan: a different one makes Ollama reload the model.
+      options: { temperature: 0, num_predict: 360, num_ctx: Number(process.env.OLLAMA_NUM_CTX) || 8192 },
       messages: [{ role: "system", content: systemPrompt }, { role: "user", content }],
     }),
   });

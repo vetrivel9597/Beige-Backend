@@ -44,8 +44,9 @@ async function previewLookShades(recipe, monk, undertone, settings,
   { allowedProducts, preferences = {}, referenceLab, includeManualShades = false } = {}) {
   const reference = monkSwatches[monk - 1];
   const pinnedIds = recipe.steps.map(({ productId }) => productId).filter(Boolean);
-  const automaticRoles = new Set(recipe.steps.filter(({ productId, role, colorRule }) =>
-    !productId && role && colorRule?.mode && colorRule.mode !== "manual").map(({ role }) => role));
+  // Colour-matched steps may need another product of the same role when the pinned shade does not suit.
+  const automaticRoles = new Set(recipe.steps.filter(({ role, colorRule }) =>
+    role && colorRule?.mode && colorRule.mode !== "manual").map(({ role }) => role));
   const tagQuery = { includeInAIRecommendations: true, productType: "BEAUTY" };
   if (!automaticRoles.size) tagQuery.productId = { $in: pinnedIds };
   const tags = await ProductAiTags.find(tagQuery).select("productId beauty").lean();
@@ -70,7 +71,8 @@ async function previewLookShades(recipe, monk, undertone, settings,
     const base = ["foundation", "concealer"].includes(chosenRole);
     const mode = !role && base && (!colorRule?.mode || colorRule.mode === "manual") ? "skin" : colorRule?.mode || "manual";
     if (preferences.ownedRoles?.includes(chosenRole)) return { _id, title, role: chosenRole, product: null, status: "owned", shades: [], required };
-    if (id && (!name || (allowedProducts && !allowedProducts.has(id)))) return { _id, title, role: chosenRole, product: null, status: "unavailable", shades: [], required };
+    const pinUsable = !id || (name && (!allowedProducts || allowedProducts.has(id)));
+    if (!pinUsable && (mode === "manual" || !role)) return { _id, title, role: chosenRole, product: null, status: "unavailable", shades: [], required };
     if (mode === "manual") {
       const pinned = includeManualShades && id && variantId && variants.get(id)?.find((option) =>
         option.id === String(variantId) && option.type === "SHADE" && option.stock > 0 &&
@@ -80,18 +82,33 @@ async function previewLookShades(recipe, monk, undertone, settings,
       return { _id, title, role: chosenRole, product: name, status: id ? "manual" : "tutorial", shades, required };
     }
     if (!reference) return { _id, title, role: chosenRole, product: name, status: "tone-required", shades: [], required };
-    const source = id ? [id] : candidatesByRole.get(chosenRole) || [];
-    const candidates = source.flatMap((sourceId) => {
-      const tag = tagByProduct.get(sourceId);
-      const desiredCoverage = coverage || (base ? preferences.coverage : "");
-      if (!tag || (allowedProducts && !allowedProducts.has(sourceId)) ||
-          (desiredCoverage && normalize(tag.coverage) !== desiredCoverage)) return [];
-      return (variants.get(sourceId) || []).filter((variant) => !variantId || variant.id === String(variantId))
-        .map((variant) => ({ ...variant, productId: sourceId, productName: productNames.get(sourceId) }));
-    });
     const depth = mode === "relative" ? Math.max(1, Math.min(10, monk + (colorRule.offset || 0))) : monk;
     const target = { lab: mode === "skin" && isLab(referenceLab) ? referenceLab : hexToLab(monkSwatches[depth - 1]), depth, undertone, finish: finish || preferences.finish, family: mode === "family" ? colorRule.family : "" };
-    const shades = rankShades(candidates, target, { ...settings, blockCoolOnWarm: base && settings.blockCoolOnWarm });
+    const desiredCoverage = coverage || (base ? preferences.coverage : "");
+    const findShades = (productIds, { onlyPinned = false, exact = true } = {}) => {
+      const candidates = productIds.flatMap((sourceId) => {
+        const tag = tagByProduct.get(sourceId);
+        if (!tag || (allowedProducts && !allowedProducts.has(sourceId)) ||
+            (exact && desiredCoverage && normalize(tag.coverage) !== desiredCoverage)) return [];
+        return (variants.get(sourceId) || []).filter((variant) => !onlyPinned || variant.id === String(variantId))
+          .map((variant) => ({ ...variant, productId: sourceId, productName: productNames.get(sourceId) }));
+      });
+      return rankShades(candidates, exact ? target : { ...target, finish: "" },
+        { ...settings, blockCoolOnWarm: base && settings.blockCoolOnWarm });
+    };
+    const sameRole = candidatesByRole.get(chosenRole) || [];
+    // The look's own shade first, then its other shades, then the same kind of product.
+    // Finish and coverage give way last: a shade that suits the skin matters more.
+    const searches = [
+      ...(id && variantId ? [() => findShades([id], { onlyPinned: true })] : []),
+      ...(id ? [() => findShades([id])] : []),
+      ...(role || !id ? [() => findShades(sameRole), () => findShades(sameRole, { exact: false })] : []),
+    ];
+    let shades = [];
+    for (const search of searches) if (!shades.length) shades = search();
+    if (!shades.length && !pinUsable) return { _id, title, role: chosenRole, product: null, status: "unavailable", shades: [], required };
+    if (shades.length && id && !shades.some(({ productId: shadeProduct }) => shadeProduct === id))
+      return { _id, title, role: chosenRole, product: shades[0].productName, status: "matched", shades, required };
     return { _id, title, role: chosenRole, product: name, status: shades.length ? "matched" : "no-close-shade", shades, required };
   });
   return { reference, steps };

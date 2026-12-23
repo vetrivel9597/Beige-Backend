@@ -37,16 +37,20 @@ test("SkinAI follow-up saves a portrait only with explicit consent and deletes i
 
   const vision = express();
   let visionRequest;
+  let cutOff = true;
   vision.use(express.json({ limit: "5mb" }));
-  vision.post("/api/chat", (req, res) => { visionRequest = req.body; res.json({
-    message: { content: JSON.stringify({ skinAnalysis: { skinType: "oily",
-      visibleConcerns: [{ key: "acne", score: 0.7, confidence: "high", confidenceScore: 0.9 }],
-      zoneFindings: [
-        { zone: "left_cheek", key: "acne", score: 0.7, confidence: "high" },
-        { zone: "t_zone", key: "acne", score: 0.5, confidence: "low" },
-        { zone: "under_eye", key: "dark_circles", score: 0.6, confidence: "medium" },
-      ],
-    } }) },
+  vision.post("/api/chat", (req, res) => {
+    visionRequest = req.body;
+    // The first answer is cut off mid-JSON, as the small model sometimes does.
+    if (cutOff) {
+      cutOff = false;
+      return res.json({ done_reason: "length", message: { content: '{"skinAnalysis":{"summary":"Vis' } });
+    }
+    return res.json({
+    message: { content: JSON.stringify({ summary: "Some blemishes.", skinType: "oily", skinTone: "medium", imageQuality: "clear",
+      concerns: { acne: "strong", dark_circles: "moderate", redness: "none", oiliness: "unsure" },
+      areas: { forehead: "clear", t_zone: "redness", left_cheek: "acne", right_cheek: "clear", chin: "clear", under_eyes: "dark_circles" },
+    }) },
   }); });
   process.env.OLLAMA_URL = await listen(vision);
   process.env.JWT_SECRET = randomBytes(32).toString("hex");
@@ -88,12 +92,19 @@ test("SkinAI follow-up saves a portrait only with explicit consent and deletes i
     assert.equal(second.status, 200, await second.clone().text());
     const { savedAnalysisId, data } = await second.json();
     assert.ok(data.skinAnalysis.tone.monk >= 1);
+    assert.deepEqual(data.skinAnalysis.visibleConcerns.map(({ key, confidence }) => [key, confidence]),
+      [["acne", "high"], ["dark_circles", "medium"], ["oiliness", "low"]]);
     assert.deepEqual(data.skinAnalysis.zoneFindings.map(({ zone }) => zone), ["left_cheek", "under_eyes"]);
-    assert.ok(visionRequest.format.properties.skinAnalysis.properties.zoneFindings.items.properties.zone.enum.includes("under_eyes"));
+    assert.ok(visionRequest.format.properties.areas.required.includes("under_eyes"));
     assert.ok(visionRequest.messages[1].content.length < visionRequest.options.num_ctx * 3, "the prompt must fit the context window");
     const record = await Analysis.findById(savedAnalysisId).select("+encryptedPhoto").lean();
     assert.equal(Boolean(record.encryptedPhoto), savePhoto === "true");
   }
+
+  assert.equal(cutOff, false, "an unreadable answer is retried instead of failing the scan");
+  const strings = [];
+  JSON.stringify(visionRequest.format, (_, value) => { if (value?.type === "string") strings.push(value); return value; });
+  assert.ok(strings.every((value) => value.enum || value.maxLength), "every string the model writes must be bounded");
 
   assert.equal((await fetch(url + "/history", { method: "DELETE", headers })).status, 200);
   assert.equal(await Analysis.countDocuments({ userId: user._id }), 0);

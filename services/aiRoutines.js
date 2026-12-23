@@ -1,4 +1,5 @@
 const AIRoutineTemplates = require("../models/AIRoutineTemplates");
+const { concernKey, normalizedKey, concernNeeds, matchConcerns, describeMatch, usageFor, suitsType } = require("./skinRanking");
 
 const roles = ["cleanser", "toner", "serum", "moisturiser", "sunscreen", "mask", "treatment",
   "eye_cream", "face_oil", "exfoliator", "makeup_remover"];
@@ -54,11 +55,9 @@ function selectTemplate(templates, size, { skinType, concern }) {
 }
 
 const specificity = (template) => Number(Boolean(template.skinType)) + 2 * Number(Boolean(template.concern));
-const normalizedKey = (value) => String(value || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
-const concernAliases = { pores: "enlarged_pores", dullness: "uneven_tone", dryness: "dehydration", aging: "fine_lines" };
-const concernKey = (value) => concernAliases[normalizedKey(value)] || normalizedKey(value);
 
-function buildRoutine(template, { skinType, concern, budget }, catalog) {
+function buildRoutine(template, { skinType, skinTypeName, concern, budget, observations }, catalog) {
+  const needs = concernNeeds(observations || (concern ? [{ key: concern, confidence: "high", score: 1 }] : []));
   const products = new Map();
   const byPeriod = { AM: [], PM: [] };
   const used = { AM: new Set(), PM: new Set() };
@@ -68,17 +67,16 @@ function buildRoutine(template, { skinType, concern, budget }, catalog) {
       const tag = catalog.tagsByProduct.get(id);
       if (!tag || used[period].has(id) || tag.routineStep?.toLowerCase() !== role ||
           !["BOTH", period].includes(String(tag.timeOfUse || "BOTH").toUpperCase()) ||
-          (skinType && !tag.skinTypes.some((value) => normalizedKey(value) === skinType)) ||
+          !suitsType(tag, skinType) ||
           (budget && normalizedKey(tag.priceBand) !== budget)) return [];
-      const score = (tag.concerns || []).reduce((best, item) => {
-        return concernKey(item.name) === concernKey(concern) ? Math.max(best, item.strength) : best;
-      }, 0);
-      return [{ id, product, score }];
+      const matches = matchConcerns(tag, needs);
+      const score = [...matches].reduce((sum, [key, strength]) => sum + needs.get(key).weight * strength, 0);
+      return [{ id, product, score, tag, matches }];
     }).sort((a, b) => b.score - a.score || a.id.localeCompare(b.id)).slice(0, count);
-    for (const { id, product, score } of available) {
+    for (const { id, product, tag, matches } of available) {
       used[period].add(id);
-      if (!products.has(id)) products.set(id, { ...product, _id: id, reason: score > 0
-        ? "Catalog tags match your main concern." : "Matches this step in your routine.", usage: "" });
+      if (!products.has(id)) products.set(id, { ...product, _id: id,
+        reason: describeMatch(tag, matches, needs, skinTypeName), usage: usageFor(tag) });
     }
     byPeriod[period].push({ role, required, count, productIds: available.map(({ id }) => id),
       missing: available.length < count });

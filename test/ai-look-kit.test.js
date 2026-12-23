@@ -94,4 +94,21 @@ test("LookAI filters unsafe and unavailable picks and rechecks list rules at add
   assert.deepEqual(adminPreview.steps[1].shades, []);
   const publicMatch = await previewLookShades({ steps: manualSteps }, tone.monk, tone.undertone, {});
   assert.deepEqual(publicMatch.steps.map(({ shades }) => shades), [[], []]);
+
+  // A pinned shade that does not suit gives way to an in-stock match, even with another finish.
+  const [pinned, better] = await Promise.all([
+    addProduct("pinned-base", "foundation", { shade: "#292420" }),
+    addProduct("better-base", "foundation", { shade: monkSwatches[4] }),
+  ]);
+  const step = { ...pin(pinned, "foundation", true), finish: "dewy", colorRule: { mode: "skin" },
+    variantId: (await ProductVariant.findOne({ productId: pinned._id }))._id };
+  const limits = { perfectLimit: 3, closeLimit: 6, alternatives: 2, neutralFallback: true };
+  const allowedProducts = new Set([pinned.id, better.id]);
+  const swapped = await previewLookShades({ steps: [step] }, 5, "neutral", limits, { allowedProducts });
+  assert.equal(swapped.steps[0].shades[0].productId, better.id);
+  assert.equal(swapped.steps[0].product, "better-base");
+  const kept = await previewLookShades({ steps: [step] }, 10, "neutral", limits, { allowedProducts });
+  assert.equal(kept.steps[0].shades[0].productId, pinned.id);
+  const blocked = await previewLookShades({ steps: [step] }, 5, "neutral", limits, { allowedProducts: new Set() });
+  assert.equal(blocked.steps[0].status, "unavailable");
 });
