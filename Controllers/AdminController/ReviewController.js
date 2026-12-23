@@ -245,6 +245,9 @@ exports.getAllReviews = async (req, res) => {
             ];
         }
 
+        // The summary covers every status, whichever tab is open.
+        const { status: _status, isFlagged: _flagged, isFeatured: _featured, ...summaryFilter } = filter;
+
         const [
             reviews,
             totalReviews,
@@ -254,6 +257,7 @@ exports.getAllReviews = async (req, res) => {
             flaggedCount,
             featuredCount,
             ratingSummary,
+            summaryTotal,
         ] = await Promise.all([
             populateReview(
                 ReviewModel.find(filter)
@@ -265,34 +269,34 @@ exports.getAllReviews = async (req, res) => {
             ReviewModel.countDocuments(filter),
 
             ReviewModel.countDocuments({
-                ...filter,
+                ...summaryFilter,
                 status: "PENDING",
             }),
 
             ReviewModel.countDocuments({
-                ...filter,
+                ...summaryFilter,
                 status: "APPROVED",
             }),
 
             ReviewModel.countDocuments({
-                ...filter,
+                ...summaryFilter,
                 status: "REJECTED",
             }),
 
             ReviewModel.countDocuments({
-                ...filter,
+                ...summaryFilter,
                 isFlagged: true,
             }),
 
             ReviewModel.countDocuments({
-                ...filter,
+                ...summaryFilter,
                 isFeatured: true,
             }),
 
             ReviewModel.aggregate([
                 {
                     $match: {
-                        ...filter,
+                        ...summaryFilter,
                         status: "APPROVED",
                     },
                 },
@@ -308,6 +312,7 @@ exports.getAllReviews = async (req, res) => {
                     },
                 },
             ]),
+            ReviewModel.countDocuments(summaryFilter),
         ]);
 
         const averageRating =
@@ -333,7 +338,7 @@ exports.getAllReviews = async (req, res) => {
             },
 
             summary: {
-                totalReviews,
+                totalReviews: summaryTotal,
                 pending: pendingCount,
                 approved: approvedCount,
                 rejected: rejectedCount,

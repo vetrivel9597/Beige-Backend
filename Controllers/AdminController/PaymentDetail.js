@@ -21,6 +21,7 @@ const sendError = (res, error, message) => {
     return res.status(500).json({
         status: false,
         message:
+            (error?.response?.status === 401 && "Razorpay rejected the saved keys. Check the Razorpay key ID and secret.") ||
             error?.response?.data?.error?.description ||
             error?.message ||
             message,
@@ -81,7 +82,7 @@ const getRazorpayAuth = () => {
     const keySecret = process.env.RAZORPAY_KEY_SECRET;
 
     if (!keyId || !keySecret) {
-        throw new Error("Razorpay credentials are missing in .env");
+        throw new Error("Razorpay is not connected. Add the Razorpay key ID and secret to the server settings.");
     }
 
     return {

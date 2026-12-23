@@ -178,6 +178,18 @@ exports.createProductMedia = async (req, res) => {
 };
 
 
+exports.getAllProductMedia = async (req, res) => {
+  try {
+    const media = await ProductMediaModel.find().lean();
+
+    return res.status(200).json({ status: true, message: "Product media fetched successfully", data: media });
+  } catch (error) {
+    console.error("GET ALL PRODUCT MEDIA ERROR:", error);
+
+    return res.status(500).json({ status: false, message: "Failed to fetch product media" });
+  }
+};
+
 exports.getProductMedia = async (req, res) => {
   try {
     const productId = req.params.productId || req.query.productId;

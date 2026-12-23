@@ -151,6 +151,18 @@ exports.createProductIngredients = async (req, res) => {
   }
 };
 
+exports.getAllProductIngredients = async (req, res) => {
+  try {
+    const ingredients = await ProductIngredientsModel.find().lean();
+
+    return res.status(200).json({ status: true, message: "Product ingredients fetched successfully", data: ingredients });
+  } catch (error) {
+    console.error("Get all product ingredients error:", error);
+
+    return res.status(500).json({ status: false, message: "Failed to fetch product ingredients" });
+  }
+};
+
 exports.getProductIngredients = async (req, res) => {
   try {
     const { productId } = req.params;

@@ -557,6 +557,7 @@ router.post(
   ProductMedia.uploadProductImages,
   ProductMedia.createProductMedia,
 );
+router.get("/getproduct-media-list", AuthAdmin, CheckAdminPermission("PRODUCT", "view"), ProductMedia.getAllProductMedia);
 router.get("/getproduct-media", AuthAdmin, CheckAdminPermission("PRODUCT", "view"), ProductMedia.getProductMedia);
 router.get(
   "/getproduct-media/:productId",
@@ -616,6 +617,7 @@ router.post(
   AuthAdmin, CheckAdminPermission("PRODUCT", "create"),
   ProductIngredients.createProductIngredients,
 );
+router.get("/getproduct-ingredients", AuthAdmin, CheckAdminPermission("PRODUCT", "view"), ProductIngredients.getAllProductIngredients);
 router.get(
   "/getproduct-ingredients/:productId",
   AuthAdmin, CheckAdminPermission("PRODUCT", "view"),

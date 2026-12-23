@@ -207,7 +207,10 @@ exports.getReturns = async (req, res) => {
       ];
     }
 
-    const [returns, totalRecords] = await Promise.all([
+    // Totals per status ignore the status filter, so they stay the same on every page.
+    const { status: _status, ...summaryFilter } = filter;
+
+    const [returns, totalRecords, statusCounts] = await Promise.all([
       ReturnModel.find(filter)
         .populate("userid", "username name lastname firstname email mobile")
         .populate("orderId", "orderId invoiceId orderStatus paymentStatus")
@@ -218,10 +221,16 @@ exports.getReturns = async (req, res) => {
         .lean(),
 
       ReturnModel.countDocuments(filter),
+
+      ReturnModel.aggregate([{ $match: summaryFilter }, { $group: { _id: "$status", count: { $sum: 1 } } }]),
     ]);
 
     return sendSuccess(res, "Returns fetched successfully", {
       returns: returns.map(shapeReturn),
+      summary: {
+        total: statusCounts.reduce((sum, { count }) => sum + count, 0),
+        byStatus: Object.fromEntries(statusCounts.map(({ _id, count }) => [_id, count])),
+      },
       pagination: {
         page,
         limit,
