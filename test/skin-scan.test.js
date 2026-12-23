@@ -36,15 +36,18 @@ test("SkinAI follow-up saves a portrait only with explicit consent and deletes i
   };
 
   const vision = express();
-  vision.post("/api/chat", (_req, res) => res.json({
+  let visionRequest;
+  vision.use(express.json({ limit: "5mb" }));
+  vision.post("/api/chat", (req, res) => { visionRequest = req.body; res.json({
     message: { content: JSON.stringify({ skinAnalysis: { skinType: "oily",
       visibleConcerns: [{ key: "acne", score: 0.7, confidence: "high", confidenceScore: 0.9 }],
       zoneFindings: [
         { zone: "left_cheek", key: "acne", score: 0.7, confidence: "high" },
         { zone: "t_zone", key: "acne", score: 0.5, confidence: "low" },
+        { zone: "under_eye", key: "dark_circles", score: 0.6, confidence: "medium" },
       ],
     } }) },
-  }));
+  }); });
   process.env.OLLAMA_URL = await listen(vision);
   process.env.JWT_SECRET = randomBytes(32).toString("hex");
   process.env.AI_PORTRAIT_KEY = randomBytes(32).toString("hex");
@@ -85,7 +88,9 @@ test("SkinAI follow-up saves a portrait only with explicit consent and deletes i
     assert.equal(second.status, 200, await second.clone().text());
     const { savedAnalysisId, data } = await second.json();
     assert.ok(data.skinAnalysis.tone.monk >= 1);
-    assert.deepEqual(data.skinAnalysis.zoneFindings.map(({ zone }) => zone), ["left_cheek"]);
+    assert.deepEqual(data.skinAnalysis.zoneFindings.map(({ zone }) => zone), ["left_cheek", "under_eyes"]);
+    assert.ok(visionRequest.format.properties.skinAnalysis.properties.zoneFindings.items.properties.zone.enum.includes("under_eyes"));
+    assert.ok(visionRequest.messages[1].content.length < visionRequest.options.num_ctx * 3, "the prompt must fit the context window");
     const record = await Analysis.findById(savedAnalysisId).select("+encryptedPhoto").lean();
     assert.equal(Boolean(record.encryptedPhoto), savePhoto === "true");
   }

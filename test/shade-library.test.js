@@ -166,7 +166,7 @@ test("shade CRUD keeps the storefront, purchase options and LookAI in sync", { s
   assert.equal(manualMatch.result.steps[0].chosen.shadeCode, "H05");
 
   const updated = await request(`/shades/${shade._id}`, "PUT", {
-    ...shade, name: "New shade name", lab: { l: 0, a: 0, b: 0 }, variantIds: [variant.id],
+    ...shade, name: "New shade name", hex: "#000000", lab: hexToLab("#000000"), variantIds: [variant.id],
   });
   assert.equal(updated.status, 200, updated.data.message);
   assert.equal((await currentVariant()).label, "New shade name");

@@ -2074,8 +2074,17 @@ const ollamaBase = (process.env.OLLAMA_URL || "http://localhost:11434").replace(
   "",
 );
 const OLLAMA_URL = `${ollamaBase}/api/chat`;
-const AI_MODEL = process.env.OLLAMA_MODEL || "qwen3-vl:2b-instruct";
+const AI_MODEL =
+  process.env.OLLAMA_MODEL ||
+  process.env.AI_MODEL ||
+  "qwen3-vl:2b-instruct";
 const OLLAMA_TIMEOUT_MS = 300000;
+
+const aiUnavailable = () =>
+  Object.assign(
+    new Error("The AI service is not available right now. Please try again later."),
+    { status: 503 },
+  );
 
 const callOllama = async ({
   system,
@@ -2083,8 +2092,9 @@ const callOllama = async ({
   images,
   temperature,
   maxTokens,
+  format = "json",
 }) => {
-  const response = await fetch(OLLAMA_URL, {
+  const request = {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     signal: AbortSignal.timeout(OLLAMA_TIMEOUT_MS),
@@ -2092,12 +2102,12 @@ const callOllama = async ({
       model: AI_MODEL,
       stream: false,
       ...(AI_MODEL.includes("instruct") ? {} : { think: false }),
-      format: "json",
+      format,
       keep_alive: "30m",
       options: {
         temperature,
         // CHANGED: .env-ல் உள்ள OLLAMA_NUM_CTX மதிப்பை பயன்படுத்தும்
-        num_ctx: Number(process.env.OLLAMA_NUM_CTX) || 5000,
+        num_ctx: Number(process.env.OLLAMA_NUM_CTX) || 8192,
         num_predict: maxTokens,
       },
       messages: [
@@ -2109,8 +2119,25 @@ const callOllama = async ({
         },
       ],
     }),
-  });
+  };
+  let response;
+  try {
+    response = await fetch(OLLAMA_URL, request);
+  } catch (error) {
+    if (isTimeoutError(error)) throw error;
+    console.error(
+      `Ollama is unreachable at ${ollamaBase}:`,
+      error.cause?.code || error.message,
+    );
+    throw aiUnavailable();
+  }
 
+  if (response.status === 404) {
+    console.error(
+      `Ollama model ${AI_MODEL} is missing. Run: ollama pull ${AI_MODEL}`,
+    );
+    throw aiUnavailable();
+  }
   if (!response.ok) {
     const err = new Error(
       `Ollama error ${response.status}: ${await response.text()}`,
@@ -2262,13 +2289,18 @@ const skinZones = {
   chin: "Chin",
   under_eyes: "Under-eyes",
 };
+// Names the model sometimes uses for the same areas.
+const zoneAliases = { nose: "t_zone", under_eye: "under_eyes" };
 
 function readZoneFindings(entries, concerns) {
   if (!Array.isArray(entries)) return [];
   const concernNames = new Map(concerns.map(({ key, name }) => [key, name]));
   const findings = new Map();
   for (const entry of entries.slice(0, 24)) {
-    const { zone, key, score, confidence } = entry || {};
+    const { key, score, confidence } = entry || {};
+    const zone = Object.hasOwn(zoneAliases, entry?.zone)
+      ? zoneAliases[entry.zone]
+      : entry?.zone;
     if (
       typeof zone !== "string" ||
       !Object.hasOwn(skinZones, zone) ||
@@ -2633,6 +2665,74 @@ async function readQuestionnaire(req, module, category) {
   };
 }
 
+const text = { type: "string" };
+const textList = (maxItems) => ({ type: "array", items: text, maxItems });
+const object = (properties) => ({
+  type: "object",
+  properties,
+  required: Object.keys(properties),
+});
+
+// Constrains the model to configured keys and real product IDs.
+function skinResponseSchema(concernKeys, typeKeys, productIds) {
+  const choice = (values) =>
+    values.length ? { type: "string", enum: values } : text;
+  const key = choice(concernKeys);
+  const score = { type: "number", minimum: 0, maximum: 1 };
+  const confidence = { type: "string", enum: ["low", "medium", "high"] };
+  return object({
+    skinAnalysis: object({
+      skinType: { type: "string", enum: [...typeKeys, ""] },
+      skinToneObservation: text,
+      visibleConcerns: {
+        type: "array",
+        maxItems: Math.max(concernKeys.length, 1),
+        items: object({
+          key,
+          score,
+          observation: text,
+          confidence,
+          confidenceScore: score,
+        }),
+      },
+      zoneFindings: {
+        type: "array",
+        maxItems: 6,
+        items: object({
+          zone: { type: "string", enum: Object.keys(skinZones) },
+          key,
+          score,
+          confidence,
+        }),
+      },
+      imageQuality: text,
+      summary: text,
+    }),
+    hairAnalysis: object({
+      hairType: text,
+      scalpCondition: text,
+      hairCondition: text,
+      summary: text,
+    }),
+    recommendations: object({
+      morningRoutine: textList(2),
+      nightRoutine: textList(2),
+      hairCareRoutine: textList(2),
+      generalAdvice: textList(2),
+    }),
+    recommendedProducts: {
+      type: "array",
+      maxItems: productIds.length ? 3 : 0,
+      items: object({
+        productId: choice(productIds),
+        reason: text,
+        usage: text,
+        priority: { type: "string", enum: ["high", "medium", "low"] },
+      }),
+    },
+  });
+}
+
 const SkinAnalyze = async (req, res) => {
   const startedAt = Date.now();
   try {
@@ -2810,77 +2910,34 @@ const SkinAnalyze = async (req, res) => {
       })
       .slice(0, 20);
 
-    console.log("ELIGIBLE PRODUCTS:", products.length);
-
+    // Only what the model needs to rank products. A larger catalogue overflows the
+    // context window, and Ollama then silently drops the start of the prompt.
     const productCatalog = products.map((product) => {
       const productId = String(product._id);
-
-      // Get AI tags for this product
       const tag = tagsByProduct.get(productId);
-
-      // Get ingredient information
-      const ingredients = ingredientsByProduct.get(productId) || [];
-
       return {
-        // Product database information
         productId,
         name: product.productname || "",
-        description: product.description || "",
-        category: product.category || "",
-        subCategory: product.subCategory || "",
-        price:
-          product.final_price ||
-          product.discount_price ||
-          product.sellingPrice ||
-          product.price ||
-          0,
-        quantity: product.quantity || 0,
-        productStatus: product.productStatus,
-
-        // Product AI tags
-        productType: tag?.productType || "SKIN_CARE",
-
+        type: tag?.productType || product.productType || "SKIN_CARE",
         skinTypes: tag?.skinTypes || [],
-
-        concerns: (tag?.concerns || []).map((item) => ({
-          name: item.name,
-          strength: item.strength || 0,
-        })),
-
-        routineStep: tag?.routineStep || "",
-
-        timeOfUse: tag?.timeOfUse || [],
-
-        contraindications: tag?.contraindications || [],
-
-        safetyTags: tag?.safetyTags || [],
-
-        priceBand: tag?.priceBand || "",
-
-        includeInAIRecommendations: tag?.includeInAIRecommendations === true,
-
-        // Ingredient information
-        ingredients,
-
-        // Beauty product information
-        beauty: {
-          productRole: tag?.beauty?.productRole || "",
-          finish: tag?.beauty?.finish || "",
-          coverage: tag?.beauty?.coverage || "",
-          suitableLooks: tag?.beauty?.suitableLooks || [],
-        },
+        concerns: (tag?.concerns || []).map(({ name }) => name),
+        step: tag?.routineStep || "",
+        use: tag?.timeOfUse || [],
+        avoid: tag?.contraindications || [],
+        ingredients: (ingredientsByProduct.get(productId) || []).slice(0, 6),
       };
     });
-
-    console.log(
-      "COMPLETE PRODUCT AI CATALOG:",
-      JSON.stringify(productCatalog, null, 2),
-    );
+    const activeConcerns = concerns
+      .filter(({ active }) => active)
+      .map(({ key, name }) => ({ key, name }));
+    const activeTypes = skinTypes
+      .filter(({ active }) => active)
+      .map(({ key }) => key);
 
     const optimizedImages = await optimizeImages(
       [req.file, ...extras.filter(Boolean)],
-      256,
-      60,
+      448,
+      75,
     );
 
     const mediaDescription = sideViews
@@ -2889,200 +2946,47 @@ const SkinAnalyze = async (req, res) => {
         ? "The uploaded video is represented by up to three sampled frames. Analyze the visible appearance across those frames."
         : "Analyze the uploaded image.";
 
+    // Fixed instructions come first so Ollama can reuse its cached prompt between scans.
+    // The response schema below fixes the JSON structure, so it is not repeated here.
     const prompt = `
-You are an expert cosmetic skincare and haircare analysis and recommendation assistant.
+Assess the visible cosmetic appearance of the face, then choose suitable products.
 
-${mediaDescription}
+VISIBLE CONCERNS
+- Check forehead, nose, both cheeks, chin and under-eyes for every configured concern separately.
+- Return each concern that has visible supporting evidence, using its exact key, once. Return an empty array when none is visible.
+- Never infer a concern from the questionnaire alone.
+- Freckles, dark spots and general pigmentation are different things.
+- Report pores or fine lines only when they can be distinguished in the photo.
+- Shadows are not dehydration. Normal highlights are not oiliness.
+- score is how strong the concern looks, 0 to 1. confidence is low when evidence is weak.
+- zoneFindings places the same concerns on the face. Use t_zone for the nose and under_eyes for the eye area.
 
-USER QUESTIONNAIRE ANSWERS:
-${JSON.stringify(
-  answers.filter(
-    ({ question }) => !Object.values(safetyQuestions).includes(question),
-  ),
-)}
+PROFILE
+- Decide skinType from the questionnaire answers. Use an available key, or an empty string if unsure.
+- Take hair type, scalp and hair condition from the hair answers. Leave them empty if unknown.
+- Never diagnose a disease.
 
-AVAILABLE DATABASE PRODUCTS:
-${JSON.stringify(productCatalog)}
+PRODUCTS
+- Choose up to 3 products from the catalogue, copying productId exactly. Return an empty array if none fits.
+- Match skin type and concerns, and respect the avoid list.
+- Use each product only for its own routine step.
+- reason and usage: under 15 words each.
 
-CONFIGURED ACTIVE SKIN CONCERNS:
-${JSON.stringify(
-  concerns
-    .filter(({ active }) => active)
-    .map(({ key, name }) => ({ key, name })),
-)}
+ROUTINE
+- At most 2 short sentences each for morning, night, hair care and general advice.
+- Sunscreen belongs in the morning only. Face products never belong in the hair routine.
 
-AVAILABLE SKIN TYPES:
-${JSON.stringify(
-  skinTypes.filter(({ active }) => active).map(({ key }) => key),
-)}
-
-IMPORTANT RULES:
-- Analyze only clearly visible cosmetic characteristics.
-- Never diagnose diseases or medical conditions.
-- Never claim image observations prove a skin type.
-- Use questionnaire answers to assess skin type.
-- Return only an available skin type key or an empty string.
-- Never invent skin concerns, skin types, products, or product IDs.
-- Mention uncertainty when appropriate.
-- Do not treat freckles alone as proof of every pigmentation concern.
-
-SKIN ANALYSIS:
-
-Evaluate EVERY active configured skin concern independently.
-
-Check for visible evidence of:
-- Dark spots
-- Pigmentation
-- Redness
-- Enlarged pores
-- Fine lines
-- Dark circles
-- Uneven skin tone
-- Dehydration
-- Oiliness
-- Any other active concern in the configured concern list.
-
-IMPORTANT CONCERN DETECTION RULES:
-1. Examine the forehead, nose, left cheek, right cheek, chin, and under-eye areas.
-2. Assess every configured concern separately.
-3. Return ALL concerns that have visible supporting evidence.
-4. Do NOT limit the result to one or two concerns.
-5. Do NOT automatically select pigmentation.
-6. Do NOT return all concerns just because they are configured.
-7. Do NOT infer a concern from questionnaire answers alone.
-8. Do NOT confuse dark spots, freckles, and general pigmentation.
-9. Do NOT report enlarged pores unless pores are visibly distinguishable.
-10. Do NOT report fine lines unless visible lines are distinguishable.
-11. Do NOT report dehydration from lighting or shadows alone.
-12. Do NOT report oiliness from normal skin highlights alone.
-13. If evidence is weak, use low confidence.
-14. Use medium or high confidence only when visually supported.
-15. If no concern is visible, return an empty array.
-
-For every detected concern:
-- key: Exact key from the configured concern list.
-- score: A number between 0 and 1, or null if uncertain.
-- observation: A short description of the visible evidence.
-- confidence: low, medium, or high.
-- confidenceScore: A number between 0 and 1, or null if uncertain.
-
-Return every supported concern. Do not add duplicate concern keys.
-
-ZONE FINDINGS:
-- Identify visible findings by facial area.
-- Use only configured concern keys.
-- Return only findings with visible evidence.
-- Use these zone names where applicable:
-  forehead, nose, left_cheek, right_cheek, chin, under_eye.
-- Return an empty array if no findings are supported.
-
-HAIR ANALYSIS:
-- Use hair questionnaire answers for hair type and condition.
-- Do not diagnose scalp diseases.
-- Do not invent unobservable hair characteristics.
-- Do not recommend skincare products as haircare products.
-- If hair information is insufficient, return empty strings.
-
-
-
-PRODUCT SELECTION:
-
-Use the complete product catalog, including AI tags.
-
-For each product evaluate:
-
-1. Skin type compatibility.
-2. Concern compatibility.
-3. Concern strength.
-4. Routine step.
-5. Time of use.
-6. Contraindications.
-7. Safety tags.
-8. Price band.
-9. Ingredient information.
-
-Rules:
-
-- Recommend only products from the database.
-- Copy the exact MongoDB productId.
-- Match skinTypes with the user's skin type.
-- Match concerns with detected skin concerns.
-- Consider routineStep when building skincare routines.
-- Never use a CLEANSER as a MOISTURIZER.
-- Never use a SERUM as a SUNSCREEN.
-- Never use a MOISTURIZER as a SUNSCREEN.
-- Respect contraindications and allergies.
-- Recommend a maximum of 3 products.
-- Return an empty list if no suitable products exist.
-
-
-ROUTINE:
-- Morning routine: maximum 2 steps.
-- Night routine: maximum 2 steps.
-- Haircare routine: maximum 2 steps.
-- General advice: maximum 2 points.
-- Keep every routine step as one short plain-text sentence.
-- Return strings, never objects, in routine arrays.
-- Recommend sunscreen in the morning when appropriate.
-- Do not recommend sunscreen as an evening step.
-- Do not put face cleansers or face serums in haircare routines.
-- Keep every product reason and usage under 15 words.
-- Do not recommend products that are absent from the database.
-
-OUTPUT RULES:
-- Return valid JSON only.
-- No Markdown.
-- No explanations outside JSON.
-- Use the exact JSON structure below.
-- Use empty arrays when no supported findings exist.
-- Do not omit required fields.
-
-{
-  "skinAnalysis": {
-    "skinType": "",
-    "skinToneObservation": "",
-    "visibleConcerns": [
-      {
-        "key": "",
-        "score": null,
-        "observation": "",
-        "confidence": "medium",
-        "confidenceScore": null
-      }
-    ],
-    "zoneFindings": [
-      {
-        "zone": "left_cheek",
-        "key": "",
-        "score": null,
-        "confidence": "medium"
-      }
-    ],
-    "imageQuality": "",
-    "summary": ""
-  },
-  "hairAnalysis": {
-    "hairType": "",
-    "scalpCondition": "",
-    "hairCondition": "",
-    "summary": ""
-  },
-  "recommendations": {
-    "morningRoutine": [],
-    "nightRoutine": [],
-    "hairCareRoutine": [],
-    "generalAdvice": []
-  },
-  "recommendedProducts": [
-    {
-      "productId": "",
-      "reason": "",
-      "usage": "",
-      "priority": "high"
-    }
-  ],
-  "disclaimer": "This is an AI-generated cosmetic assessment, not a medical diagnosis."
-}
+CONFIGURED CONCERNS: ${JSON.stringify(activeConcerns)}
+AVAILABLE SKIN TYPES: ${JSON.stringify(activeTypes)}
+CATALOGUE: ${JSON.stringify(productCatalog)}
+QUESTIONNAIRE: ${JSON.stringify(
+      answers
+        .filter(
+          ({ question }) => !Object.values(safetyQuestions).includes(question),
+        )
+        .map(({ question, answer }) => [question, answer]),
+    )}
+PHOTO: ${mediaDescription}
 `;
 
     const aiStartTime = Date.now();
@@ -3094,7 +2998,12 @@ OUTPUT RULES:
         prompt,
         images: optimizedImages,
         temperature: 0.1,
-        maxTokens: 1000,
+        maxTokens: 1400,
+        format: skinResponseSchema(
+          activeConcerns.map(({ key }) => key),
+          activeTypes,
+          productCatalog.map(({ productId }) => productId),
+        ),
       }),
     );
 
@@ -3105,7 +3014,6 @@ OUTPUT RULES:
     );
 
     const aiResult = readModelObject(aiContent);
-    console.log("aiResult------------", aiResult);
 
     const measuredTone = estimateSkinTone(req.body.cheekColour);
     const encryptedPhoto = await preparePortrait(req, optimizedImages[0]);
@@ -3123,8 +3031,11 @@ OUTPUT RULES:
         ).filter(isScoreQuestion)
       : [];
     // A local Ollama advisor keeps scores on our own server, so it needs no third-party consent.
-    const advisor =
-      req.body.advisorConsent === "true" || getAdvisor().local
+    // It is a second model run on the same server, so use it only when there are optional questions to pick.
+    const useAdvisor = getAdvisor().local
+      ? candidates.some(({ required }) => !required)
+      : req.body.advisorConsent === "true";
+    const advisor = useAdvisor
         ? await adviseSkin({ observations: observed, questions: candidates })
         : null;
     if (configured.bank) {
@@ -3235,12 +3146,10 @@ async function finishSkinScan(
   } = aiResult;
   const preferences = configured.preferences;
   const removedConcerns = new Set(preferences.concernsToRemove || []);
-  console.log({ concerns });
   const observations = observedConcerns(skin?.visibleConcerns, concerns).filter(
     ({ key }) => !removedConcerns.has(key),
   );
 
-  console.log({ observations });
   for (const concern of concerns) {
     if (
       preferences.concernsToAdd?.includes(concern.key) &&
@@ -3336,10 +3245,6 @@ async function finishSkinScan(
     ),
   );
 
-  console.log("AI PRODUCTS:", aiResult.recommendedProducts);
-
-  console.log("DATABASE PRODUCTS:", productIds);
-
   const rankedProducts = routines.length
     ? [...routineProducts.values()]
     : getRecommendedProducts(
@@ -3394,14 +3299,6 @@ async function finishSkinScan(
     );
   }
 
-  console.log(
-    "FINAL RECOMMENDED PRODUCTS:",
-    recommendedProducts.map((product) => ({
-      id: product._id,
-      name: product.productname,
-    })),
-  );
-
   const data = {
     skinAnalysis,
     ...(advisor ? { advisorModel: advisor.model } : {}),
@@ -3433,8 +3330,6 @@ async function finishSkinScan(
       : skinTexts.noRecommendations,
   };
 
-  console.log({ data });
-
   const savedAnalysisId = await recordAnalysis(req, {
     mode: "skin",
     result: data,
@@ -3447,8 +3342,6 @@ async function finishSkinScan(
     captureEvidence,
     encryptedPhoto,
   });
-
-  console.log({ savedAnalysisId });
 
   return res.json({ success: true, data, savedAnalysisId });
 }
@@ -3548,6 +3441,46 @@ async function finishSkinFollowUp(req, res, next) {
 /* =====================================================================
    MAKEUP ANALYZE — முழுவதும் சரிசெய்யப்பட்ட பகுதி
    ===================================================================== */
+
+const foundationSuitability = [
+  "Suitable",
+  "Slightly Light",
+  "Slightly Dark",
+  "Too Warm",
+  "Too Cool",
+  "Cannot Determine",
+];
+// Keeps the small vision model to usable answers instead of echoing a template.
+const lookResponseSchema = object({
+  skinAnalysis: object({
+    visibleSkinTone: { type: "string", enum: ["light", "medium", "tan", "deep"] },
+    possibleUndertone: {
+      type: "string",
+      enum: ["warm", "cool", "neutral", "olive", "unknown"],
+    },
+    confidence: { type: "string", enum: ["Low", "Medium", "High"] },
+    observation: text,
+  }),
+  facialFeatures: object(
+    Object.fromEntries(
+      Object.entries(featureOptions).map(([key, values]) => [
+        key,
+        { type: "string", enum: [...values, ""] },
+      ]),
+    ),
+  ),
+  foundationAnalysis: object({
+    suitability: { type: "string", enum: foundationSuitability },
+    reason: text,
+    recommendedShadeDirection: text,
+  }),
+  lipColorAnalysis: object({
+    compatibility: text,
+    baseMakeupAdjustment: text,
+  }),
+  finalSuggestion: text,
+  imageLimitations: text,
+});
 
 const NOT_IN_LOOK = "Not part of this look";
 const capitalize = (value) =>
@@ -3869,41 +3802,10 @@ RULES:
 3. Judge whether the selected foundation shade suits the visible complexion.
    If not, say which direction is better (lighter, deeper, warmer, cooler).
 4. Judge whether the selected lip colour suits the complexion.
-5. Face, eye, lip and brow shapes: use only these values when confident, otherwise leave blank:
-${JSON.stringify(featureOptions)}
+5. Give face, eye and lip shapes only when confident, otherwise leave them blank.
 6. No medical diagnosis. Do not identify anyone. Do not invent product names.
 7. Every value must be one short sentence or phrase (under 12 words).
 8. Write your own words. Never answer "Not applicable".
-
-Return ONLY valid JSON in this structure:
-
-{
-  "skinAnalysis": {
-    "visibleSkinTone": "",
-    "possibleUndertone": "warm / cool / neutral / olive / unknown",
-    "confidence": "Low / Medium / High",
-    "observation": ""
-  },
-  "facialFeatures": {
-    "faceShape": "",
-    "eyeShape": "",
-    "lipShape": "",
-    "browShape": ""
-  },
-  "foundationAnalysis": {
-    "selectedShade": ${JSON.stringify(foundationShade)},
-    "suitability": "Suitable / Slightly Light / Slightly Dark / Too Warm / Too Cool / Cannot Determine",
-    "reason": "",
-    "recommendedShadeDirection": ""
-  },
-  "lipColorAnalysis": {
-    "selectedColor": ${JSON.stringify(lipColor)},
-    "compatibility": "",
-    "baseMakeupAdjustment": ""
-  },
-  "finalSuggestion": "",
-  "imageLimitations": ""
-}
 `;
 
     const aiStartTime = Date.now();
@@ -3916,6 +3818,7 @@ Return ONLY valid JSON in this structure:
         images: optimizedImages,
         temperature: 0.2,
         maxTokens: 700,
+        format: lookResponseSchema,
       }),
     );
 
@@ -3927,6 +3830,14 @@ Return ONLY valid JSON in this structure:
 
     const analysis = readModelObject(aiResponse);
 
+    analysis.foundationAnalysis = {
+      ...analysis.foundationAnalysis,
+      selectedShade: foundationShade,
+    };
+    analysis.lipColorAnalysis = {
+      ...analysis.lipColorAnalysis,
+      selectedColor: lipColor,
+    };
     delete analysis.referenceStyle;
     delete analysis.makeupRecommendations;
     delete analysis.completeRoutine;

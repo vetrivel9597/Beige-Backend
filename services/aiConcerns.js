@@ -91,7 +91,10 @@ function observedConcerns(entries, concerns) {
       referral: confidence === "high" && score !== null && concern.referralThreshold !== null && score > concern.referralThreshold,
     });
   }
-  return concerns.flatMap(({ key }) => found.has(key) ? [found.get(key)] : []).slice(0, 2);
+  // Strongest evidence first; ties keep the order set in the concern library.
+  const certainty = { high: 2, medium: 1, low: 0 };
+  return concerns.flatMap(({ key }) => found.has(key) ? [found.get(key)] : [])
+    .sort((a, b) => certainty[b.confidence] - certainty[a.confidence] || (b.score ?? 0) - (a.score ?? 0));
 }
 
 module.exports = { getConcernLibrary, getActiveConcerns, validateConcern, observedConcerns };

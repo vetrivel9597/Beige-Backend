@@ -75,7 +75,7 @@ function productPage(storefrontBuild) {
       if (!item && isObjectIdOrHexString(slug)) {
         item = await Product.findOne({ _id: slug, productStatus: 1 }).select("-costPrice").lean();
       }
-      if (!item) return res.status(404).type("html").send('<!doctype html><html lang="en"><title>Product unavailable | Beige</title><main><h1>Product unavailable</h1><a href="/">Browse Beige</a></main></html>');
+      if (!item) return res.status(404).type("html").send('<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Product unavailable | Beige</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f7f3ed;color:#2f2822;font-family:system-ui,sans-serif;text-align:center}h1{font:400 32px Georgia,serif}a{display:inline-block;margin-top:8px;padding:12px 24px;border-radius:99px;background:#6f533b;color:#fff;text-decoration:none}</style><main><h1>Product unavailable</h1><a href="/">Browse Beige</a></main></html>');
       const [template, [product]] = await Promise.all([
         fs.readFile(path.join(storefrontBuild, "index.html"), "utf8"), getCatalogMetadata([item]),
       ]);

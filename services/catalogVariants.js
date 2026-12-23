@@ -93,7 +93,11 @@ async function loadCatalogVariants(products, { session, now = new Date() } = {})
     const profiles = await loadVariantShades(eligible.map(({ variant }) => variant), { session });
     for (const { record } of eligible) {
       const profile = profiles.get(record.id);
-      if (!profile) continue;
+      if (!profile) {
+        // The shade was unlinked or deleted in the library, so its old profile no longer applies.
+        Object.assign(record, { shadeProfile: undefined, color: null, depth: null });
+        continue;
+      }
       Object.assign(record, {
         shadeProfile: profile,
         label: profile.name,

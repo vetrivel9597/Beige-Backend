@@ -6,6 +6,7 @@ var express = require('express');
 var fs = require('fs');
 const path = require('path');
 var cookieParser = require('cookie-parser');
+var compression = require('compression');
 var logger = require('morgan');
 const mongoose = require("mongoose");
 const userRouter = require('./routes/userRoute');
@@ -76,6 +77,11 @@ app.use(cors({
 
 
 app.use(logger('dev'));
+// Event streams must not be buffered by compression.
+app.use(compression({
+  filter: (req, res) => !String(res.getHeader('Content-Type') || '').startsWith('text/event-stream') &&
+    compression.filter(req, res),
+}));
 app.use(express.json());
 app.use(bodyParser.urlencoded({ extended: false }));
 app.use(cookieParser());
@@ -150,6 +156,8 @@ app.use('/api/admin/v1/ai', require('./routes/aiAdminRoute'));
 app.use('/user', userRouter);
 app.use('/admin', adminRouter);
 
+// Vite puts a content hash in these file names, so browsers can keep them.
+app.use('/assets', express.static(path.join(storefrontBuild, 'assets'), { immutable: true, maxAge: '1y' }));
 app.use(express.static(storefrontBuild, { index: false }));
 app.get('/products/:slug', require('./services/productPage').productPage(storefrontBuild));
 app.get('*', (req, res, next) => {

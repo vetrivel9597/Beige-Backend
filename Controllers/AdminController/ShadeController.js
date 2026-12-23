@@ -197,6 +197,12 @@ async function validateLinks(ids, shadeId) {
   if (superseded !== legacyIds.length) throw errorWithStatus(409, "A variant already has a legacy shade. Edit or delete that shade first.");
 }
 
+// Best effort: Cloudinary throws synchronously when it is not configured, and the shade change is already saved.
+async function discardPhoto(publicId) {
+  try { await cloudinary.uploader.destroy(publicId); }
+  catch (error) { console.error("Unable to remove a shade photo:", error.message); }
+}
+
 async function storePhoto(image) {
   try {
     return await new Promise((resolve, reject) => {
@@ -240,7 +246,7 @@ async function save(req, res, next) {
     }
     await shade.save();
     if (oldPublicId && oldPublicId !== shade.swatchPublicId) {
-      await cloudinary.uploader.destroy(oldPublicId).catch(() => {});
+      await discardPhoto(oldPublicId);
     }
     const saved = adminShade(shade);
     return res.status(req.params.id ? 200 : 201).json({ status: true, shade: saved, shadeProfile: saved });
@@ -248,7 +254,7 @@ async function save(req, res, next) {
     // A network failure may have occurred after MongoDB accepted the write.
     if (asset && (error.status || error.code === 11000 || error instanceof mongoose.Error.ValidationError ||
         ["VersionError", "DocumentNotFoundError"].includes(error.name))) {
-      await cloudinary.uploader.destroy(asset.public_id).catch(() => {});
+      await discardPhoto(asset.public_id);
     }
     return handleError(error, res, next);
   }
@@ -280,7 +286,7 @@ exports.remove = async (req, res, next) => {
         : await Shade.deleteOne(filter);
       if (!(result.modifiedCount || result.deletedCount)) throw changed();
     }
-    if (publicId) await cloudinary.uploader.destroy(publicId).catch(() => {});
+    if (publicId) await discardPhoto(publicId);
     return res.json({ status: true });
   } catch (error) {
     return handleError(error, res, next);
